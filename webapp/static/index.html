@@ -1,45 +1,51 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>video-pipeline - before/after video generator</title>
-<link rel="stylesheet" href="/static/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video Studio</title>
+  <link rel="stylesheet" href="/static/style.css?v=studio">
+  <script src="/static/app.js?v=studio" defer></script>
 </head>
 <body>
-<header>
-  <h1>video-pipeline</h1>
-  <p>Describe a 30-40 s before/after renovation video. <b>Preview</b> renders a storyboard on CPU (no keys). <b>Vast.ai</b> renders real AI video on a rented GPU with the
-     <a href="https://github.com/mojomast/open-higgsfield-skills" target="_blank" rel="noopener">open-higgsfield-skills</a> ComfyUI workflows.</p>
-</header>
-<main>
-  <section class="panel">
-    <label for="manifest">Prompt or manifest (JSON / YAML / plain sentence)</label>
-    <textarea id="manifest" spellcheck="false" rows="22"></textarea>
-    <div class="row">
-      <label for="backend">Backend</label>
-      <select id="backend">
-        <option value="preview">preview - CPU storyboard (free, ~10-60 s)</option>
-        <option value="vast">vast - GPU render via ComfyUI (needs keys, costs money)</option>
-      </select>
-      <button id="reset" class="ghost" type="button">Reset to kitchen example</button>
-    </div>
-    <p id="backend-hint" class="hint"></p>
-    <div class="row">
-      <button id="generate" type="button">Generate</button>
-      <button id="cancel" class="ghost" type="button" hidden>Cancel</button>
-    </div>
-    <p id="form-error" class="error" role="alert" hidden></p>
-  </section>
-  <section class="panel">
-    <h2>Result</h2>
-    <div class="progress" aria-label="progress"><div id="bar"></div></div>
-    <p id="status" class="status">Idle.</p>
-    <video id="player" controls playsinline hidden></video>
-    <div class="row"><a id="download" class="button" hidden>Download MP4</a></div>
-    <details><summary>Job log</summary><pre id="log"></pre></details>
-  </section>
-</main>
-<script src="/static/app.js"></script>
+  <header class="site-header"><span class="brand-icon" aria-hidden="true">▶</span> Video Studio</header>
+  <main>
+    <h1>Create a video</h1>
+    <form id="composer" class="composer">
+      <label for="prompt">Prompt</label>
+      <textarea id="prompt" rows="4" required placeholder="An outdated kitchen transforms into a bright, modern space. Use a locked camera and warm morning light."></textarea>
+      <div class="actions">
+        <fieldset class="modes">
+          <legend class="sr-only">Render mode</legend>
+          <label><input type="radio" name="backend" value="preview"><span>Preview (free, CPU)</span></label>
+          <label><input type="radio" name="backend" value="vast" checked><span>GPU (Vast.ai)</span></label>
+        </fieldset>
+        <button id="generate" class="primary" type="submit">Generate <span aria-hidden="true">↗</span></button>
+      </div>
+      <p id="backend-hint" class="muted" role="status"></p>
+      <p id="form-error" class="error" role="alert" hidden></p>
+    </form>
+    <section class="result" aria-labelledby="result-title">
+      <h2 id="result-title">Output</h2>
+      <div class="stage" id="stage">
+        <div class="dot-grid" aria-hidden="true"></div>
+        <div class="stage-status" id="stage-status">
+          <span class="stage-icon" id="stage-icon" aria-hidden="true">▷</span>
+          <span class="percentage" id="progress" hidden></span>
+          <p id="status" role="status">Your video will appear here.</p>
+        </div>
+        <video id="player" aria-label="Generated video" controls autoplay muted playsinline hidden></video>
+      </div>
+      <div class="output-actions">
+        <button id="cancel" type="button" hidden>Cancel</button>
+        <a id="download" class="button primary" download hidden>Download MP4</a>
+      </div>
+    </section>
+    <section class="history" aria-labelledby="history-title">
+      <h2 id="history-title">Past generations</h2>
+      <p class="muted" id="history-status">Loading generations…</p>
+      <ul id="history"></ul>
+    </section>
+  </main>
 </body>
 </html>
