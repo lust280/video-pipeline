@@ -19,7 +19,12 @@ ROOT=/workspace/vp
 STATUS_DIR=/root/vpstatus
 STATUS="$STATUS_DIR/vp-status.txt"
 mkdir -p "$ROOT" "$STATUS_DIR"
-PY="$(command -v python3 || command -v python)"
+# Prefer the image's own Python (conda in pytorch/pytorch); the ssh launch mode may put a bare system python first.
+PY=""
+for cand in "${VP_PYTHON:-}" /opt/conda/bin/python3 /venv/main/bin/python3 "$(command -v python3)" "$(command -v python)"; do
+  if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c "import torch" >/dev/null 2>&1; then PY="$cand"; break; fi
+done
+[ -n "$PY" ] || PY="$(command -v python3 || command -v python)"
 
 say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$STATUS"; }
 
@@ -43,6 +48,7 @@ fi
 "$PY" -m http.server 8188 --bind 0.0.0.0 --directory "$STATUS_DIR" >/root/vp-status-server.log 2>&1 &
 STATUS_PID=$!
 say "setup started on $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | head -1)"
+say "python: $PY ($("$PY" -c 'import sys,torch;print(sys.version.split()[0], "torch", torch.__version__, "cuda", torch.cuda.is_available())' 2>&1 | tail -1)); pip: $("$PY" -m pip --version 2>&1 | cut -c1-60)"
 
 # ---- 2. ComfyUI (pinned tarball, no git needed) + ComfyUI-GGUF ---------------------------------
 fetch() { "$PY" -c "import sys,urllib.request,tarfile,io; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(sys.argv[1], timeout=300).read())).extractall(sys.argv[2])" "$1" "$2"; }
@@ -58,9 +64,10 @@ say "installing Python packages + downloading models in parallel"
     && echo ok > /root/vp-pip.done || echo fail > /root/vp-pip.done ) &
 
 # ---- 3. models (huggingface_hub with hf_xet; set HF_TOKEN in the instance env only if HF rate-limits) ----
-"$PY" -m pip install -q --no-cache-dir -U "huggingface_hub[hf_xet]>=0.34" >> /root/vp-pip-hf.log 2>&1
+"$PY" -m pip install -q --no-cache-dir -U "huggingface_hub[hf_xet]>=0.34" >> /root/vp-pip-hf.log 2>&1 \
+  || { say "ERROR: pip install huggingface_hub failed: $(tail -c 600 /root/vp-pip-hf.log)"; exit 1; }
 mkdir -p "$C/models/diffusion_models" "$C/models/text_encoders" "$C/models/vae" "$C/models/latent_upscale_models"
-"$PY" - "$HF_REPO" "$GGUF_FILE" "$C/models" "$STATUS" <<'PYEOF'
+"$PY" - "$HF_REPO" "$GGUF_FILE" "$C/models" "$STATUS" > /root/vp-download.log 2>&1 <<'PYEOF'
 import os, sys, time, threading
 from concurrent.futures import ThreadPoolExecutor
 from huggingface_hub import hf_hub_download
@@ -101,7 +108,8 @@ with ThreadPoolExecutor(5) as ex:
     list(ex.map(get, files))
 done.set()
 PYEOF
-[ $? -eq 0 ] || { say "ERROR: model download failed (see above)"; exit 1; }
+rc=$?
+[ $rc -eq 0 ] || { say "ERROR: model download failed (exit $rc): $(tail -c 900 /root/vp-download.log)"; exit 1; }
 
 while [ ! -f /root/vp-pip.done ]; do sleep 5; done
 if [ "$(cat /root/vp-pip.done)" != ok ]; then say "ERROR: pip install failed: $(tail -c 600 /root/vp-pip.log)"; exit 1; fi

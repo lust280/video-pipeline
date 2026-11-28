@@ -294,7 +294,8 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
                 last_line[0] = lines[-1]
                 log("gpu setup: " + lines[-1][:200])
             if "ERROR:" in text:
-                raise VastError("GPU setup failed: " + text[text.index("ERROR:"):][:900])
+                log("gpu setup log (last lines):\n" + "\n".join(lines[-12:])[-1800:])
+                raise VastError("GPU setup failed: " + text[text.index("ERROR:"):][:1200])
             progress(0.08, f"GPU setup {int(el)} s: {(lines[-1][9:] if lines else 'booting')[:90]}")
 
         comfy.wait_ready(s.comfy_ready_timeout_s, cancelled, tick)
