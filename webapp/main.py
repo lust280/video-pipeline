@@ -4,10 +4,13 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
+import logging
+import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -16,7 +19,9 @@ from . import __version__
 from .config import WEBAPP_DIR, get_settings
 from .jobs import JobManager
 from .manifest import ManifestError, default_manifest, load_and_normalize, to_director_manifest
-from .vast import VastError, check_config
+from .vast import VastClient, VastError, check_config
+
+log = logging.getLogger("video-pipeline")
 
 app = FastAPI(title="video-pipeline", version=__version__)
 jobs = JobManager()
@@ -40,6 +45,63 @@ async def _manifest_error(_, exc: ManifestError):
 @app.exception_handler(VastError)
 async def _vast_error(_, exc: VastError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+def _destroy_orphans(reason: str) -> list[int]:
+    """Destroy every video-pipeline-* Vast instance that no running job owns (e.g. left over after a restart)."""
+    s = get_settings()
+    if not s.vast_key_ok() or s.vast_keep_instance:
+        return []
+    active = {f"video-pipeline-{j['id']}" for j in jobs.list() if j.get("state") in ("queued", "running")}
+    gone = []
+    c = VastClient(s.vast_api_key, s.vast_api_base)
+    for inst in c.list_instances():
+        label = str(inst.get("label") or "")
+        if label.startswith("video-pipeline-") and label not in active:
+            c.destroy(int(inst["id"]))
+            gone.append(int(inst["id"]))
+            log.warning("destroyed orphan Vast instance %s (%s, %s)", inst["id"], label, reason)
+    return gone
+
+
+@app.on_event("startup")
+def _startup_cleanup() -> None:
+    # A restart/redeploy kills running jobs, so any video-pipeline-* instance now is an orphan that costs money.
+    def run():
+        try:
+            _destroy_orphans("startup")
+        except Exception as e:  # pragma: no cover - never block startup on the Vast API
+            log.warning("orphan cleanup failed: %s", e)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _admin(token: str | None) -> bool:
+    want = get_settings().admin_token
+    return bool(want and token and hmac.compare_digest(want, token))
+
+
+@app.get("/api/vast/status")
+def api_vast_status(x_admin_token: str | None = Header(None)):
+    """Rented video-pipeline GPUs right now (public), plus account credit (only with X-Admin-Token)."""
+    s = get_settings()
+    if not s.vast_key_ok():
+        return {"configured": False, "instances": []}
+    c = VastClient(s.vast_api_key, s.vast_api_base)
+    insts = [{"id": i.get("id"), "label": i.get("label"), "status": i.get("actual_status"),
+              "gpu": i.get("gpu_name"), "dph_total": i.get("dph_total")}
+             for i in c.list_instances() if str(i.get("label") or "").startswith("video-pipeline-")]
+    out = {"configured": True, "instances": insts}
+    if _admin(x_admin_token):
+        out["credit_usd"] = c.credit()
+        out["all_instances_count"] = len(c.list_instances())
+    return out
+
+
+@app.post("/api/vast/cleanup")
+def api_vast_cleanup(x_admin_token: str | None = Header(None)):
+    if not _admin(x_admin_token):
+        raise HTTPException(403, "X-Admin-Token required")
+    return {"destroyed": _destroy_orphans("manual cleanup")}
 
 
 @app.get("/healthz")

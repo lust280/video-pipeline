@@ -132,7 +132,7 @@ def set_inputs(wf: dict, sets: dict[str, Any]) -> dict:
 
 
 LOADER_FIELDS = {
-    "UNETLoader": "unet_name", "VAELoader": "vae_name", "CLIPLoader": "clip_name",
+    "UNETLoader": "unet_name", "UnetLoaderGGUF": "unet_name", "VAELoader": "vae_name", "CLIPLoader": "clip_name",
     "LatentUpscaleModelLoader": "model_name", "CheckpointLoaderSimple": "ckpt_name", "LoraLoaderModelOnly": "lora_name",
 }
 

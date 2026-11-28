@@ -65,11 +65,33 @@ def test_vast_missing_key_is_a_clear_error():
         vast.VastClient("YOUR_VAST_API_KEY")
 
 
-def test_vast_needs_template_or_image(monkeypatch):
+def test_vast_defaults_to_builtin_image_and_onstart(monkeypatch):
     monkeypatch.setenv("VAST_API_KEY", "k")
-    assert "VAST_TEMPLATE_HASH" in vast.check_config(get_settings())
-    monkeypatch.setenv("VAST_TEMPLATE_HASH", "abc")
-    assert vast.check_config(get_settings()) is None
+    s = get_settings()
+    assert vast.check_config(s) is None and s.vast_image.startswith("pytorch/pytorch:")
+    assert s.vast_onstart_url.endswith("/scripts/vast_onstart.sh")
+    monkeypatch.setenv("VAST_COMFY_IMAGE", "")  # an empty Render variable means "default", not "nothing"
+    assert get_settings().vast_image.startswith("pytorch/pytorch:")
+    monkeypatch.setenv("VAST_MAX_DPH", "9")
+    assert "VAST_MAX_DPH" in vast.check_config(get_settings())
+
+
+def test_create_instance_body(monkeypatch):
+    monkeypatch.setenv("VAST_API_KEY", "k")
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abc123")
+    c = vast.VastClient("k")
+    seen = {}
+
+    def fake(method, path, **kw):
+        seen.update(method=method, path=path, body=kw["json"])
+        return {"success": True, "new_contract": 77}
+
+    c._call = fake
+    assert c.create_instance(5, get_settings(), "video-pipeline-x") == 77
+    b = seen["body"]
+    assert seen["path"] == "/asks/5/" and b["runtype"] == "ssh_direct" and b["label"] == "video-pipeline-x"
+    assert b["env"]["-p 8188:8188"] == "1" and b["env"]["VP_MAX_MINUTES"] == "90"
+    assert "/abc123/scripts/vast_onstart.sh" in b["onstart"] and "HF_TOKEN" not in b["env"]
 
 
 def test_offer_search_and_port_mapping(monkeypatch):
@@ -79,14 +101,19 @@ def test_offer_search_and_port_mapping(monkeypatch):
 
     def fake(method, path, **kw):
         calls.append((method, path, kw))
-        return {"offers": [{"id": 1, "gpu_name": "RTX 4090", "gpu_ram": 24564, "dph_total": 0.5},
+        return {"offers": [{"id": 1, "gpu_name": "RTX A6000", "gpu_ram": 49140, "dph_total": 0.5},
                            {"id": 2, "gpu_name": "RTX 3060", "gpu_ram": 12288, "dph_total": 0.1},
-                           {"id": 3, "gpu_name": "RTX 4090", "gpu_ram": 24, "dph_total": 0.4}]}
+                           {"id": 3, "gpu_name": "A40", "gpu_ram": 48, "dph_total": 0.4},
+                           {"id": 4, "gpu_name": "A40", "gpu_ram": 46068, "dph_total": 0.3, "geolocation": "Beijing, CN"},
+                           {"id": 5, "gpu_name": "GB10", "gpu_ram": 121856, "dph_total": 0.2, "cpu_arch": "arm64"}]}
 
     c._call = fake
     offers = c.search_offers(get_settings())
-    assert [o["id"] for o in offers] == [3, 1]  # 12 GB card filtered out, cheapest first; MB and GB both understood
-    assert calls[0][0:2] == ("POST", "/bundles/") and calls[0][2]["json"]["verified"] == {"eq": True}
+    # 12 GB card, CN host and ARM host filtered out, cheapest first; MB and GB both understood
+    assert [o["id"] for o in offers] == [3, 1]
+    q = calls[0][2]["json"]
+    assert calls[0][0:2] == ("POST", "/bundles/") and q["verified"] == {"eq": True}
+    assert q["dph_total"] == {"lte": 1.5} and q["cuda_max_good"] == {"gte": 13.0} and q["gpu_ram"] == {"gte": 32000}
     inst = {"actual_status": "running", "public_ipaddr": "1.2.3.4 ", "ports": {"8188/tcp": [{"HostIp": "0.0.0.0", "HostPort": "40123"}]}}
     assert vast.comfy_url_from_instance(inst) == "http://1.2.3.4:40123"
     assert vast.comfy_url_from_instance({"ports": {}}) is None
@@ -147,10 +174,10 @@ class FakeComfy(BaseHTTPRequestHandler):
         if self.path.startswith("/system_stats"):
             return self._json({"system": {}})
         if self.path.startswith("/object_info"):
-            wf = json.loads((Path(__file__).resolve().parent.parent / "skills/ltx25-image-to-video/workflows/ltx25_t2v.api.json").read_text())
+            wf = json.loads((Path(__file__).resolve().parent.parent / get_settings().comfy_workflow).read_text())
             info = {n["class_type"]: {"input": {"required": {}}} for n in wf.values()}
             for n in wf.values():
-                f = {"UNETLoader": "unet_name", "VAELoader": "vae_name", "CLIPLoader": "clip_name", "LatentUpscaleModelLoader": "model_name"}.get(n["class_type"])
+                f = {"UNETLoader": "unet_name", "UnetLoaderGGUF": "unet_name", "VAELoader": "vae_name", "CLIPLoader": "clip_name", "LatentUpscaleModelLoader": "model_name"}.get(n["class_type"])
                 if f:
                     info[n["class_type"]]["input"]["required"].setdefault(f, [[]])[0].append(n["inputs"][f])
             return self._json(info)

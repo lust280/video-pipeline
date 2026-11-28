@@ -16,13 +16,26 @@ PLACEHOLDER_PREFIX = "YOUR_"
 
 
 def _env(name: str, default: str = "") -> str:
-    val = os.environ.get(name, default)
-    return (val or "").strip()
+    val = (os.environ.get(name) or "").strip()
+    return val or default  # unset and empty both mean "use the default" (Render keeps empty sync:false vars)
 
 
 def is_placeholder(value: str) -> bool:
     """True for empty values and for the YOUR_* placeholders shipped in .env.example."""
     return (not value) or value.startswith(PLACEHOLDER_PREFIX)
+
+
+DEFAULT_VAST_IMAGE = "pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime"
+# Ampere or newer, >= 32 GB VRAM (the LTX-2.5 GGUF DiT is 14 GB, its Gemma-4 text encoder 26 GB, loaded one at a time)
+DEFAULT_GPU_NAMES = ("RTX 5090,RTX A6000,A40,L40S,L40,RTX 6000Ada,RTX 5880Ada,RTX PRO 5000,RTX PRO 6000 WS,"
+                     "RTX PRO 6000 S,A100 PCIE,A100 SXM4,A100X,H100 PCIE,H100 SXM,H100 NVL")
+
+
+def default_onstart_url() -> str:
+    """scripts/vast_onstart.sh of the very commit Render deployed (RENDER_GIT_* are set by Render), else main."""
+    repo = _env("RENDER_GIT_REPO_SLUG", "lust280/video-pipeline")
+    ref = _env("RENDER_GIT_COMMIT", "main")
+    return f"https://raw.githubusercontent.com/{repo}/{ref}/scripts/vast_onstart.sh"
 
 
 @dataclass
@@ -41,26 +54,37 @@ class Settings:
     comfyui_url: str = field(default_factory=lambda: _env("COMFYUI_URL"))
     comfyui_token: str = field(default_factory=lambda: _env("COMFYUI_AUTH_TOKEN"))
     vast_template_hash: str = field(default_factory=lambda: _env("VAST_TEMPLATE_HASH"))
-    vast_image: str = field(default_factory=lambda: _env("VAST_COMFY_IMAGE"))
+    # Built-in default: a stock PyTorch image + scripts/vast_onstart.sh (pinned ComfyUI, ComfyUI-GGUF, LTX-2.5 weights).
+    vast_image: str = field(default_factory=lambda: _env("VAST_COMFY_IMAGE", DEFAULT_VAST_IMAGE))
     vast_onstart: str = field(default_factory=lambda: _env("VAST_ONSTART"))
-    vast_gpu_names: str = field(default_factory=lambda: _env("VAST_GPU_NAMES", "RTX 4090,RTX 5090,A100 SXM4,H100 SXM"))
-    vast_min_gpu_ram_gb: float = field(default_factory=lambda: float(_env("VAST_MIN_GPU_RAM_GB", "24")))
-    vast_disk_gb: int = field(default_factory=lambda: int(_env("VAST_DISK_GB", "120")))
+    vast_onstart_url: str = field(default_factory=lambda: _env("VAST_ONSTART_URL", default_onstart_url()))
+    vast_gpu_names: str = field(default_factory=lambda: _env("VAST_GPU_NAMES", DEFAULT_GPU_NAMES))
+    vast_min_gpu_ram_gb: float = field(default_factory=lambda: float(_env("VAST_MIN_GPU_RAM_GB", "32")))
+    vast_min_cpu_ram_gb: float = field(default_factory=lambda: float(_env("VAST_MIN_CPU_RAM_GB", "64")))
+    vast_min_inet_down_mbps: float = field(default_factory=lambda: float(_env("VAST_MIN_INET_DOWN_MBPS", "1000")))
+    vast_min_cuda: float = field(default_factory=lambda: float(_env("VAST_MIN_CUDA", "13.0")))
+    vast_exclude_countries: str = field(default_factory=lambda: _env("VAST_EXCLUDE_COUNTRIES", "CN"))
+    vast_disk_gb: int = field(default_factory=lambda: int(_env("VAST_DISK_GB", "100")))
     vast_max_dph: float = field(default_factory=lambda: float(_env("VAST_MAX_DPH", "1.50")))
+    # Hard cap: the instance destroys itself after this many minutes even if this app dies mid-job.
+    vast_max_minutes: int = field(default_factory=lambda: int(_env("VAST_MAX_MINUTES", "90")))
     vast_boot_timeout_s: int = field(default_factory=lambda: int(_env("VAST_BOOT_TIMEOUT_S", "1200")))
-    comfy_ready_timeout_s: int = field(default_factory=lambda: int(_env("COMFY_READY_TIMEOUT_S", "1800")))
+    comfy_ready_timeout_s: int = field(default_factory=lambda: int(_env("COMFY_READY_TIMEOUT_S", "2400")))
     shot_timeout_s: int = field(default_factory=lambda: int(_env("SHOT_TIMEOUT_S", "1800")))
+    hf_token: str = field(default_factory=lambda: _env("HF_TOKEN"))
+    admin_token: str = field(default_factory=lambda: _env("ADMIN_TOKEN"))
     comfy_scheme: str = field(default_factory=lambda: _env("COMFY_SCHEME", "http"))
     comfy_verify_tls: bool = field(default_factory=lambda: _env("COMFY_VERIFY_TLS", "1") not in ("0", "false", "no"))
     max_shot_frames: int = field(default_factory=lambda: int(_env("MAX_SHOT_FRAMES", "241")))
     vast_keep_instance: bool = field(default_factory=lambda: _env("VAST_KEEP_INSTANCE", "0") in ("1", "true", "yes"))
     comfy_workflow: str = field(
-        default_factory=lambda: _env("COMFY_WORKFLOW", "skills/ltx25-image-to-video/workflows/ltx25_t2v.api.json")
+        default_factory=lambda: _env("COMFY_WORKFLOW", "webapp/workflows/ltx25_t2v_gguf.api.json")
     )
 
     def __post_init__(self) -> None:
         # .env.example ships YOUR_* placeholders: treat them as "not set"
-        for name in ("vast_api_key", "comfyui_url", "comfyui_token", "vast_template_hash", "vast_image"):
+        for name in ("vast_api_key", "comfyui_url", "comfyui_token", "vast_template_hash", "vast_image", "hf_token",
+                     "admin_token"):
             if is_placeholder(getattr(self, name)):
                 setattr(self, name, "")
 

@@ -28,8 +28,12 @@ services:
       - key: VAST_TEMPLATE_HASH
         sync: false
       - key: VAST_COMFY_IMAGE
-        sync: false
+        value: pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime   # + scripts/vast_onstart.sh (default onstart)
       - key: VAST_ONSTART
+        sync: false
+      - key: VAST_MAX_MINUTES
+        value: "90"
+      - key: ADMIN_TOKEN
         sync: false
       - key: COMFYUI_URL
         sync: false
