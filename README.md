@@ -8,7 +8,7 @@ Generate **30-40 s before/after renovation videos** (old kitchen -> demolition -
 
 This repository is a fork-style copy of **[mojomast/open-higgsfield-skills](https://github.com/mojomast/open-higgsfield-skills)** (MIT, full history kept, `LICENSE`/`NOTICE`/`THIRD_PARTY_LICENSES.md` unchanged). All upstream skills live in `skills/` and the original README is in [`UPSTREAM_README.md`](UPSTREAM_README.md). The web app is new code added on top (MIT as well, see `LICENSE`).
 
-**Live demo:** https://video-pipeline.onrender.com (free plan: first request after idle takes ~1 min to wake up; renders are not persisted).
+**Live demo:** https://video-pipeline-vfss.onrender.com (Render assigned a suffix because `video-pipeline.onrender.com` was taken. Free plan: first request after idle takes ~1 min to wake up; renders are not persisted).
 
 ## Layout
 
@@ -71,7 +71,7 @@ Tests: `pip install -r requirements-dev.txt && pytest -q`.
 2. Render Dashboard -> **New -> Blueprint** -> select the repo. Render reads [`render.yaml`](render.yaml): Python web service `video-pipeline`, free plan, branch `main`, auto-deploy on every commit, `buildCommand: pip install -r requirements.txt`, `startCommand: uvicorn webapp.main:app --host 0.0.0.0 --port $PORT`, health check `/healthz`.
 3. Secrets (`VAST_API_KEY`, `VAST_TEMPLATE_HASH`, `COMFYUI_URL`, ...) are declared with `sync: false`: Render asks for them in the dashboard and they are never stored in git. Leave them empty to use only the preview backend.
 
-Notes: the free plan has an **ephemeral disk** (renders live in `/tmp` and vanish on restart; the UI lets you download right away), 512 MB RAM and a shared CPU, so a preview takes roughly a minute there instead of ~10 s locally, and renders run one at a time. For persistence use a paid plan with a `disk:` mounted at `/var/data` and `OUTPUT_DIR=/var/data`.
+Notes: the free plan has an **ephemeral disk** (renders live in `/tmp` and vanish on restart; the UI lets you download right away), **512 MB RAM** and a 0.15 shared CPU, so a preview takes a couple of minutes there instead of ~10 s locally, and renders run one at a time. The preview backend auto-detects a tight memory cgroup and renders the storyboard at 720x1280, then scales the finished MP4 to 1080x1920, so it does not get OOM-killed. For persistence or faster full-res encodes, use a paid plan with a `disk:` mounted at `/var/data` and `OUTPUT_DIR=/var/data`.
 
 ## Connect Vast.ai (real AI video)
 

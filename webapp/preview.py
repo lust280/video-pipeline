@@ -13,7 +13,7 @@ from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .assemble import RenderError, join_clips, normalise_clip, run as _run
+from .assemble import RenderError, ffmpeg_cmd, join_clips, run as _run, x264
 from .config import Settings, WEBAPP_DIR
 from .manifest import ASPECT_SIZE
 
@@ -239,10 +239,43 @@ def make_card(scene: dict, index: int, total: int, size: tuple[int, int], title:
     f_mark = _font(False, S(30))
     d.text((pad, H - S(100)), f"STORYBOARD PREVIEW  -  {title}"[:60], font=f_mark, fill=(255, 255, 255))
     img.save(out, "PNG")
+    img.close()
     return out
 
 
 # ---------------------------------------------------------------- video
+
+def cgroup_memory_limit() -> int | None:
+    """Bytes of RAM the process is allowed, or None if unlimited / unknown (cgroup v1 or v2)."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = Path(path).read_text().strip()
+        except OSError:
+            continue
+        if raw and raw != "max":
+            try:
+                n = int(raw)
+            except ValueError:
+                continue
+            if 0 < n < (1 << 62):  # ignore "no limit" sentinels
+                return n
+    return None
+
+
+def pick_work_size(target: tuple[int, int], settings: Settings) -> tuple[int, int]:
+    """On a 512 MB Render free instance, render the storyboard at 720p-tall and scale up at the end."""
+    cap = int(getattr(settings, "preview_work_max_height", 0) or 0)
+    if cap <= 0:
+        lim = cgroup_memory_limit()
+        cap = 1280 if (lim is not None and lim <= 768 * 1024 * 1024) else target[1]
+    if cap >= target[1]:
+        return target
+    w, h = target
+    h2 = cap if cap % 2 == 0 else cap - 1
+    w2 = max(2, int(round(w * h2 / h)) // 2 * 2)
+    return w2, h2
+
+
 def render_preview(
     manifest: dict,
     out_path: Path,
@@ -255,8 +288,9 @@ def render_preview(
     progress = progress or (lambda f, m: None)
     ffmpeg = find_ffmpeg(settings)
     brief = manifest["brief"]
-    W, H = ASPECT_SIZE[brief["aspect"]]
-    W, H = (int(W * scale) // 2 * 2, int(H * scale) // 2 * 2)
+    TW, TH = ASPECT_SIZE[brief["aspect"]]
+    TW, TH = (int(TW * scale) // 2 * 2, int(TH * scale) // 2 * 2)
+    W, H = pick_work_size((TW, TH), settings)
     fps = int(settings.preview_fps or brief["fps"])
     scenes = manifest["scenes"]
     n = len(scenes)
@@ -272,28 +306,26 @@ def render_preview(
             progress(0.02 + 0.70 * i / n, f"Rendering scene {i + 1}/{n}: {sc['title']}")
             card = make_card(sc, i, n, (W, H), manifest["title"], work / f"card_{i:02d}.png")
             length = sc["duration_s"] + (tdur if i < n - 1 else 0.0)
-            frames = max(2, round(length * fps))
             clip = work / f"clip_{i:02d}.mp4"
-            zoom = (
-                f"zoompan=z='1+0.07*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                f":d={frames}:s={W}x{H}:fps={fps},format=yuv420p"
+            # Slow zoom via scale+crop (zoompan holds every frame in RAM and OOMs a 512 MB instance).
+            vf = (
+                f"scale=trunc(iw*1.07/2)*2:trunc(ih*1.07/2)*2,"
+                f"crop={W}:{H}:'(in_w-out_w)*t/{length:.3f}':'(in_h-out_h)*t/{length:.3f}',"
+                f"fps={fps},format=yuv420p"
             )
             _run(
-                [ffmpeg, "-y", "-loglevel", "error", "-i", str(card), "-vf", zoom, "-frames:v", str(frames),
-                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", "-an", str(clip)],
+                ffmpeg_cmd(ffmpeg, "-loop", "1", "-framerate", str(fps), "-i", str(card),
+                           "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                           "-vf", vf, "-map", "0:v", "-map", "1:a", "-t", f"{length:.3f}")
+                + x264("ultrafast", 18, "64k") + [str(clip)],
                 cancelled,
             )
+            card.unlink(missing_ok=True)
             clips.append(clip)
 
         progress(0.75, "Joining scenes with transitions")
-        norm: list[Path] = []
-        for i, c in enumerate(clips):  # add silent audio so both backends share one join step
-            nc = work / f"norm_{i:02d}.mp4"
-            length = scenes[i]["duration_s"] + (tdur if i < n - 1 else 0.0)
-            normalise_clip(ffmpeg, c, nc, W, H, fps, length, settings.preview_preset, cancelled)
-            norm.append(nc)
-        join_clips(ffmpeg, norm, [s_["duration_s"] for s_ in scenes], ttype, tdur, W, H, fps,
-                   out_path, work, settings.preview_preset, cancelled)
+        join_clips(ffmpeg, clips, [s_["duration_s"] for s_ in scenes], ttype, tdur, W, H, fps,
+                   out_path, work, settings.preview_preset, cancelled, out_size=(TW, TH))
         progress(1.0, "Preview ready")
         return out_path
     finally:

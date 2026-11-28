@@ -33,6 +33,8 @@ class Settings:
     # --- preview backend
     preview_fps: int = field(default_factory=lambda: int(_env("PREVIEW_FPS", "24")))
     preview_preset: str = field(default_factory=lambda: _env("PREVIEW_X264_PRESET", "veryfast"))
+    # 0 = auto: on cgroup limits <= 768 MB (Render free) work at 1280px tall and scale up to the target
+    preview_work_max_height: int = field(default_factory=lambda: int(_env("PREVIEW_WORK_MAX_HEIGHT", "0") or "0"))
     # --- vast backend
     vast_api_key: str = field(default_factory=lambda: _env("VAST_API_KEY"))
     vast_api_base: str = field(default_factory=lambda: _env("VAST_API_BASE", "https://console.vast.ai/api/v0"))

@@ -201,3 +201,13 @@ def test_director_manifest_validates_with_upstream_tool(tmp_path):
     root = Path(__file__).resolve().parent.parent
     r = subprocess.run([sys.executable, str(root / "skills/video-director/scripts/direct.py"), "validate", str(f)], capture_output=True, text=True)
     assert r.returncode == 0 and '"valid": true' in r.stdout, r.stdout + r.stderr
+
+
+def test_work_max_height_still_outputs_target_resolution(tmp_path, monkeypatch):
+    monkeypatch.setenv("PREVIEW_WORK_MAX_HEIGHT", "480")
+    m = normalize(SMALL)
+    out = render_preview(m, tmp_path / "up.mp4", get_settings(), scale=1.0)
+    # SMALL is 9:16, so target is 1080x1920 even though work size was 270x480
+    r = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(out)], capture_output=True, text=True)
+    assert "1080x1920" in r.stderr
+    assert abs(duration(out) - 4.0) < 0.2

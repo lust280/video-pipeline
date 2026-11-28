@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -45,6 +45,16 @@ async def _vast_error(_, exc: VastError):
 @app.get("/healthz")
 def healthz():
     return {"status": "ok", "version": __version__}
+
+
+@app.head("/healthz")
+def healthz_head():
+    return Response(status_code=200)
+
+
+@app.head("/")
+def index_head():
+    return Response(status_code=200)
 
 
 @app.get("/api/config")

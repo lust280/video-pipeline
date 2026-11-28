@@ -1,4 +1,8 @@
-"""ffmpeg helpers shared by both backends: normalise clips, cross-fade them together, add a progress bar."""
+"""ffmpeg helpers shared by both backends: normalise clips, cross-fade them together, add a progress bar.
+
+Joins are done pairwise (only two clips in memory at a time) and every ffmpeg process is limited to one
+thread so a 512 MB Render free instance can finish a 1080x1920 preview without being OOM-killed.
+"""
 from __future__ import annotations
 
 import shutil
@@ -43,6 +47,18 @@ def run(cmd: list[str], cancel: CancelFn | None = None, timeout: float = 3600) -
     return err or ""
 
 
+def ffmpeg_cmd(ffmpeg: str, *extra: str) -> list[str]:
+    return [ffmpeg, "-y", "-loglevel", "error", "-threads", "1", "-filter_threads", "1", *extra]
+
+
+def x264(preset: str, crf: str | int = "22", audio_bitrate: str = "128k") -> list[str]:
+    return [
+        "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
+        "-x264-params", "threads=1:sliced-threads=0",
+        "-c:a", "aac", "-b:a", audio_bitrate,
+    ]
+
+
 def has_audio(ffmpeg: str, path: Path) -> bool:
     r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True)
     return "Audio:" in (r.stderr or "")
@@ -55,50 +71,86 @@ def normalise_clip(ffmpeg: str, src: Path, dst: Path, W: int, H: int, fps: int, 
         f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={fps},"
         f"tpad=stop_mode=clone:stop_duration={length:.3f},trim=duration={length:.3f},setpts=PTS-STARTPTS,format=yuv420p"
     )
-    cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", str(src)]
+    cmd = ffmpeg_cmd(ffmpeg)
     if has_audio(ffmpeg, src):
         af = f"aresample=44100,aformat=channel_layouts=stereo,apad,atrim=duration={length:.3f},asetpts=PTS-STARTPTS"
-        cmd += ["-vf", vf, "-af", af]
+        cmd += ["-i", str(src), "-vf", vf, "-af", af]
     else:
-        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+        cmd += ["-i", str(src), "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
                 "-vf", vf, "-map", "0:v", "-map", "1:a", "-t", f"{length:.3f}"]
-    cmd += ["-c:v", "libx264", "-preset", preset, "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", str(dst)]
+    cmd += x264(preset, 20) + [str(dst)]
+    run(cmd, cancel)
+    return dst
+
+
+def _xfade_pair(ffmpeg: str, a: Path, b: Path, dst: Path, ttype: str, tdur: float, offset: float,
+                out_len: float, preset: str, cancel: CancelFn | None) -> Path:
+    if tdur <= 0:
+        # hard cut: concat the two clips as-is
+        filt = "[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[vout][aout]"
+    else:
+        filt = (
+            f"[0:v][1:v]xfade=transition={ttype}:duration={tdur}:offset={offset:.3f}[vout];"
+            f"[0:a][1:a]acrossfade=d={tdur}[aout]"
+        )
+    cmd = (
+        ffmpeg_cmd(ffmpeg, "-i", str(a), "-i", str(b), "-filter_complex", filt,
+                   "-map", "[vout]", "-map", "[aout]", "-t", f"{out_len:.3f}")
+        + x264(preset, 22) + [str(dst)]
+    )
+    run(cmd, cancel)
+    return dst
+
+
+def _add_progress_bar(ffmpeg: str, src: Path, dst: Path, W: int, H: int, fps: int, total: float,
+                      preset: str, workdir: Path, cancel: CancelFn | None,
+                      src_w: int | None = None, src_h: int | None = None) -> Path:
+    bar_h = max(8, H // 120)
+    bar = workdir / "bar.png"
+    Image.new("RGB", (W, bar_h), (255, 255, 255)).save(bar)
+    sw, sh = src_w or W, src_h or H
+    if (sw, sh) != (W, H):
+        vchain = f"[0:v]scale={W}:{H}:flags=lanczos,setsar=1,format=yuv420p[vsc];[vsc][1:v]"
+    else:
+        vchain = "[0:v][1:v]"
+    filt = f"{vchain}overlay=x='-W+W*t/{total:.3f}':y={H - bar_h}:eval=frame:shortest=1[vout]"
+    cmd = (
+        ffmpeg_cmd(ffmpeg, "-i", str(src), "-loop", "1", "-framerate", str(fps), "-i", str(bar),
+                   "-filter_complex", filt, "-map", "[vout]", "-map", "0:a", "-t", f"{total:.3f}")
+        + x264(preset, 22) + ["-profile:v", "high", "-r", str(fps), "-movflags", "+faststart", str(dst)]
+    )
     run(cmd, cancel)
     return dst
 
 
 def join_clips(ffmpeg: str, clips: list[Path], durations: list[float], ttype: str, tdur: float,
                W: int, H: int, fps: int, out: Path, workdir: Path, preset: str,
-               cancel: CancelFn | None = None) -> Path:
-    """Cross-fade normalised clips (each of length duration_i + tdur, last = duration_n) and add a progress bar.
+               cancel: CancelFn | None = None, out_size: tuple[int, int] | None = None) -> Path:
+    """Cross-fade normalised clips pairwise and overlay a progress bar.
 
+    Each clip i < n-1 must be duration_i + tdur long; the last clip is duration_n long.
     Output length is exactly sum(durations). Audio is cross-faded with acrossfade.
+    `out_size` (default W,H) is the final frame size; clips are scaled up in the last pass if smaller.
     """
     n = len(clips)
+    if n == 0:
+        raise RenderError("no clips to join")
     total = sum(durations)
-    inputs: list[str] = []
-    for c in clips:
-        inputs += ["-i", str(c)]
-    chain: list[str] = []
-    last, acc = "[0:v]", 0.0
-    alast = "[0:a]"
+    current = clips[0]
+    acc = durations[0]
+    made: list[Path] = []
     for i in range(1, n):
-        acc += durations[i - 1]
-        chain.append(f"{last}[{i}:v]xfade=transition={ttype}:duration={tdur}:offset={acc:.3f}[x{i}]")
-        chain.append(f"{alast}[{i}:a]acrossfade=d={tdur}[a{i}]")
-        last, alast = f"[x{i}]", f"[a{i}]"
-    bar_h = max(8, H // 120)
-    bar = workdir / "bar.png"
-    Image.new("RGB", (W, bar_h), (255, 255, 255)).save(bar)
-    chain.append(f"{last}[{n}:v]overlay=x='-W+W*t/{total:.3f}':y={H - bar_h}:eval=frame:shortest=1[vout]")
-    cmd = (
-        [ffmpeg, "-y", "-loglevel", "error"] + inputs
-        + ["-loop", "1", "-framerate", str(fps), "-i", str(bar), "-filter_complex", ";".join(chain),
-           "-map", "[vout]", "-map", alast if n > 1 else "0:a", "-t", f"{total:.3f}",
-           "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p", "-profile:v", "high",
-           "-r", str(fps), "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out)]
-    )
-    run(cmd, cancel)
+        nxt = workdir / f"join_{i:02d}.mp4"
+        last = i == n - 1
+        out_len = acc + durations[i] + (0.0 if last else tdur)
+        _xfade_pair(ffmpeg, current, clips[i], nxt, ttype, tdur, acc, out_len, preset, cancel)
+        if current in made:
+            current.unlink(missing_ok=True)
+        current = nxt
+        made.append(nxt)
+        acc += durations[i]
+    fw, fh = out_size or (W, H)
+    _add_progress_bar(ffmpeg, current, out, fw, fh, fps, total, preset, workdir, cancel, W, H)
     return out
 
 
