@@ -28,6 +28,10 @@ done
 # Recent pytorch/pytorch images use Ubuntu's system Python (PEP 668 "externally managed"); this is a throwaway
 # container, so installing into it is exactly what we want.
 export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1
+# Better still: a venv that sees the image's torch but installs everything else on top, so pip never has to
+# uninstall apt-managed packages. Falls back to the plain interpreter if the image has no venv/ensurepip.
+if [ ! -x "$ROOT/venv/bin/python" ]; then "$PY" -m venv --system-site-packages "$ROOT/venv" >/dev/null 2>&1 || rm -rf "$ROOT/venv"; fi
+if [ -x "$ROOT/venv/bin/python" ] && "$ROOT/venv/bin/python" -m pip --version >/dev/null 2>&1; then PY="$ROOT/venv/bin/python"; fi
 
 say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$STATUS"; }
 
