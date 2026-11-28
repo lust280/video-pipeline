@@ -25,6 +25,9 @@ for cand in "${VP_PYTHON:-}" /opt/conda/bin/python3 /venv/main/bin/python3 "$(co
   if [ -n "$cand" ] && [ -x "$cand" ] && "$cand" -c "import torch" >/dev/null 2>&1; then PY="$cand"; break; fi
 done
 [ -n "$PY" ] || PY="$(command -v python3 || command -v python)"
+# Recent pytorch/pytorch images use Ubuntu's system Python (PEP 668 "externally managed"); this is a throwaway
+# container, so installing into it is exactly what we want.
+export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1
 
 say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$STATUS"; }
 
