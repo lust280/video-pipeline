@@ -17,6 +17,7 @@ Nothing here is run automatically by the test-suite against the real service; se
 from __future__ import annotations
 
 import copy
+import json
 import time
 from pathlib import Path
 from typing import Callable
@@ -54,9 +55,13 @@ class VastClient:
         self.s = requests.Session()
         self.s.headers.update({"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
 
-    def _call(self, method: str, path: str, **kw) -> dict:
+    @property
+    def base_v1(self) -> str:
+        return self.base.replace("/api/v0", "/api/v1")
+
+    def _call(self, method: str, path: str, base: str | None = None, **kw) -> dict:
         try:
-            r = self.s.request(method, self.base + path, timeout=60, **kw)
+            r = self.s.request(method, (base or self.base) + path, timeout=60, **kw)
         except requests.RequestException as e:
             raise VastError(f"Could not reach the Vast.ai API: {e}") from e
         if r.status_code in (401, 403):
@@ -129,7 +134,14 @@ class VastClient:
             return None
 
     def instance(self, iid: int) -> dict:
-        res = self._call("GET", f"/instances/{iid}/")
+        try:
+            res = self._call("GET", f"/instances/{iid}/", params={"owner": "me"})
+        except VastError as e:
+            if "HTTP 410" not in str(e):
+                raise
+            # v0 endpoint retired: use the v1 list filtered by id
+            res = self._call("GET", "/instances/", base=self.base_v1,
+                             params={"select_filters": json.dumps({"id": {"eq": int(iid)}})})
         inst = res.get("instances", res)
         if isinstance(inst, list):
             inst = inst[0] if inst else {}
@@ -139,9 +151,17 @@ class VastClient:
         self._call("DELETE", f"/instances/{iid}/")
 
     def list_instances(self) -> list[dict]:
-        res = self._call("GET", "/instances/")
-        inst = res.get("instances", [])
-        return inst if isinstance(inst, list) else [inst]
+        """All of the account's instances (GET /api/v1/instances/, keyset-paginated, 25 per page)."""
+        out: list[dict] = []
+        params: dict = {"limit": 25}
+        for _ in range(20):
+            res = self._call("GET", "/instances/", base=self.base_v1, params=params)
+            inst = res.get("instances", [])
+            out.extend(inst if isinstance(inst, list) else [inst])
+            if not res.get("next_token"):
+                break
+            params["after_token"] = res["next_token"]
+        return out
 
 
 def onstart_command(url: str) -> str:

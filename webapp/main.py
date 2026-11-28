@@ -87,13 +87,14 @@ def api_vast_status(x_admin_token: str | None = Header(None)):
     if not s.vast_key_ok():
         return {"configured": False, "instances": []}
     c = VastClient(s.vast_api_key, s.vast_api_base)
+    every = c.list_instances()
     insts = [{"id": i.get("id"), "label": i.get("label"), "status": i.get("actual_status"),
               "gpu": i.get("gpu_name"), "dph_total": i.get("dph_total")}
-             for i in c.list_instances() if str(i.get("label") or "").startswith("video-pipeline-")]
+             for i in every if str(i.get("label") or "").startswith("video-pipeline-")]
     out = {"configured": True, "instances": insts}
     if _admin(x_admin_token):
+        out["all_instances_count"] = len(every)
         out["credit_usd"] = c.credit()
-        out["all_instances_count"] = len(c.list_instances())
     return out
 
 
