@@ -1,0 +1,39 @@
+# Render Blueprint. Deploy: Dashboard -> New -> Blueprint -> pick this repo.
+# Render only orchestrates here; heavy GPU rendering happens on Vast.ai (or any ComfyUI server).
+services:
+  - type: web
+    name: video-pipeline
+    runtime: python
+    plan: free            # free works for the CPU preview; use starter+ for faster renders / a disk
+    region: frankfurt     # change to oregon, ohio, virginia or singapore if you prefer
+    branch: main
+    autoDeployTrigger: commit   # redeploy on every push to main (same as the older `autoDeploy: true`)
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn webapp.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      # Free web services have an ephemeral filesystem: renders are lost on restart/redeploy.
+      # For persistence use a paid plan, add a `disk:` block mounted at /var/data, and set OUTPUT_DIR=/var/data.
+      - key: OUTPUT_DIR
+        value: /tmp/video-pipeline
+      - key: MAX_JOBS_KEPT
+        value: "10"
+      - key: PREVIEW_X264_PRESET
+        value: veryfast
+      # --- secrets / per-environment values: you fill these in the Render dashboard (never in git)
+      - key: VAST_API_KEY
+        sync: false
+      - key: VAST_TEMPLATE_HASH
+        sync: false
+      - key: VAST_COMFY_IMAGE
+        sync: false
+      - key: VAST_ONSTART
+        sync: false
+      - key: COMFYUI_URL
+        sync: false
+      - key: COMFYUI_AUTH_TOKEN
+        sync: false
+      - key: VAST_MAX_DPH
+        value: "1.50"

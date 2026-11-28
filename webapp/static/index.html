@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>video-pipeline - before/after video generator</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>video-pipeline</h1>
+  <p>Describe a 30-40 s before/after renovation video. <b>Preview</b> renders a storyboard on CPU (no keys). <b>Vast.ai</b> renders real AI video on a rented GPU with the
+     <a href="https://github.com/mojomast/open-higgsfield-skills" target="_blank" rel="noopener">open-higgsfield-skills</a> ComfyUI workflows.</p>
+</header>
+<main>
+  <section class="panel">
+    <label for="manifest">Prompt or manifest (JSON / YAML / plain sentence)</label>
+    <textarea id="manifest" spellcheck="false" rows="22"></textarea>
+    <div class="row">
+      <label for="backend">Backend</label>
+      <select id="backend">
+        <option value="preview">preview - CPU storyboard (free, ~10-60 s)</option>
+        <option value="vast">vast - GPU render via ComfyUI (needs keys, costs money)</option>
+      </select>
+      <button id="reset" class="ghost" type="button">Reset to kitchen example</button>
+    </div>
+    <p id="backend-hint" class="hint"></p>
+    <div class="row">
+      <button id="generate" type="button">Generate</button>
+      <button id="cancel" class="ghost" type="button" hidden>Cancel</button>
+    </div>
+    <p id="form-error" class="error" role="alert" hidden></p>
+  </section>
+  <section class="panel">
+    <h2>Result</h2>
+    <div class="progress" aria-label="progress"><div id="bar"></div></div>
+    <p id="status" class="status">Idle.</p>
+    <video id="player" controls playsinline hidden></video>
+    <div class="row"><a id="download" class="button" hidden>Download MP4</a></div>
+    <details><summary>Job log</summary><pre id="log"></pre></details>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -31,3 +31,6 @@ dist/
 *-google-colab/
 *-google-colab*.zip
 *-outputs.zip
+
+# web app: keep the template, ignore real env files
+!.env.example

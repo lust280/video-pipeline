@@ -1,0 +1,62 @@
+{
+  "id": "kitchen-before-after",
+  "title": "Kitchen renovation: before / after",
+  "brief": {
+    "prompt": "Before/after timelapse of a full kitchen renovation: tired old kitchen, demolition, painting, installing new cabinets with an island, finished reveal.",
+    "length_s": 36,
+    "aspect": "9:16",
+    "fps": 24,
+    "style": "bright realistic interior timelapse, handheld-free locked camera, warm natural window light, photoreal"
+  },
+  "transition": { "type": "fade", "duration_s": 0.5 },
+  "scenes": [
+    {
+      "id": "s01",
+      "stage": "old",
+      "title": "The old kitchen",
+      "caption": "Dated cabinets, worn counters, no space to cook",
+      "duration_s": 5,
+      "prompt": "Locked-off wide shot of a dated 1990s kitchen: dark brown laminate cabinets, yellowed walls, worn countertop, dim light. Slow push-in, dust motes in the window light."
+    },
+    {
+      "id": "s02",
+      "stage": "demolition",
+      "title": "Demolition",
+      "caption": "Everything comes out: cabinets, counters, old flooring",
+      "duration_s": 6,
+      "prompt": "Same kitchen, timelapse of demolition: workers in gloves and masks remove the cabinets and countertop, wall tiles come off, debris bags pile up, bare studs and plaster appear. Locked camera."
+    },
+    {
+      "id": "s03",
+      "stage": "painting",
+      "title": "Prep and painting",
+      "caption": "Patch, prime and paint the walls and ceiling",
+      "duration_s": 6,
+      "prompt": "Same empty kitchen, timelapse: walls are patched and sanded, painter rolls fresh soft-white paint, ceiling finished, new floor underlay laid. Locked camera, bright window light."
+    },
+    {
+      "id": "s04",
+      "stage": "cabinets",
+      "title": "New cabinets go in",
+      "caption": "Matte sage-green cabinets, quartz counters, new appliances",
+      "duration_s": 6,
+      "prompt": "Same room, timelapse: installers mount matte sage-green wall and base cabinets, quartz countertop is lowered into place, a built-in oven and a range hood are fitted. Locked camera."
+    },
+    {
+      "id": "s05",
+      "stage": "island",
+      "title": "The island",
+      "caption": "A new island with seating and pendant lights",
+      "duration_s": 6,
+      "prompt": "Same kitchen, timelapse: a large kitchen island with a quartz top and three bar stools is assembled in the middle of the room, brass pendant lights are hung above it. Locked camera."
+    },
+    {
+      "id": "s06",
+      "stage": "reveal",
+      "title": "The reveal",
+      "caption": "Same room. New kitchen.",
+      "duration_s": 7,
+      "prompt": "Same angle, final reveal: the finished bright kitchen with sage-green cabinets, white quartz island, brass pendants, warm sunlight, styled fruit bowl and plants. Slow cinematic push-in."
+    }
+  ]
+}

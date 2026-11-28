@@ -1,0 +1,177 @@
+"""In-process job manager: one worker thread per job, a global concurrency limit, state persisted as JSON."""
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+import traceback
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from .assemble import RenderError
+from .config import Settings, get_settings
+from .manifest import ManifestError, load_and_normalize
+from .preview import render_preview
+from .vast import VastError, check_config, run_vast
+
+QUEUED, RUNNING, DONE, ERROR, CANCELLED = "queued", "running", "done", "error", "cancelled"
+MAX_LOG = 200
+
+
+@dataclass
+class Job:
+    id: str
+    backend: str
+    title: str
+    state: str = QUEUED
+    progress: float = 0.0
+    message: str = "Queued"
+    error: str | None = None
+    created: float = field(default_factory=time.time)
+    started: float | None = None
+    finished: float | None = None
+    log: list[str] = field(default_factory=list)
+    video: str | None = None  # file name inside the job dir
+    duration_s: float | None = None
+
+    def public(self) -> dict:
+        d = asdict(self)
+        d["video_url"] = f"/api/jobs/{self.id}/video" if self.video else None
+        d["download_url"] = f"/api/jobs/{self.id}/video?download=1" if self.video else None
+        d["elapsed_s"] = round((self.finished or time.time()) - (self.started or self.created), 1)
+        d.pop("video", None)
+        return d
+
+
+class JobManager:
+    def __init__(self, settings_fn: Callable[[], Settings] = get_settings):
+        self._settings_fn = settings_fn
+        self._jobs: dict[str, Job] = {}
+        self._cancel: dict[str, threading.Event] = {}
+        self._lock = threading.Lock()
+        self._slot = threading.Semaphore(1)  # one render at a time: keeps small Render instances healthy
+
+    # ------------------------------------------------------------------ API
+    def create(self, manifest_text: str, backend: str) -> Job:
+        s = self._settings_fn()
+        if backend not in ("preview", "vast"):
+            raise ManifestError("backend must be 'preview' or 'vast'.")
+        manifest = load_and_normalize(manifest_text)  # raises ManifestError (HTTP 400)
+        if backend == "vast":
+            err = check_config(s)
+            if err:
+                raise VastError(err)
+        job = Job(id=uuid.uuid4().hex[:12], backend=backend, title=manifest["title"])
+        jdir = self.job_dir(job.id)
+        jdir.mkdir(parents=True, exist_ok=True)
+        (jdir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        with self._lock:
+            self._jobs[job.id] = job
+            self._cancel[job.id] = threading.Event()
+        self._save(job)
+        self._prune()
+        threading.Thread(target=self._run, args=(job, manifest), name=f"job-{job.id}", daemon=True).start()
+        return job
+
+    def get(self, job_id: str) -> Job | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+        if job:
+            return job
+        f = self.job_dir(job_id) / "job.json"  # survives a worker restart on the same disk
+        if f.exists():
+            try:
+                job = Job(**json.loads(f.read_text()))
+                if job.state in (QUEUED, RUNNING):
+                    job.state, job.error, job.message = ERROR, "The server restarted while this job was running.", "Interrupted"
+                return job
+            except Exception:
+                return None
+        return None
+
+    def cancel(self, job_id: str) -> bool:
+        ev = self._cancel.get(job_id)
+        job = self._jobs.get(job_id)
+        if not ev or not job or job.state not in (QUEUED, RUNNING):
+            return False
+        ev.set()
+        job.message = "Cancelling..."
+        return True
+
+    def video_path(self, job_id: str) -> Path | None:
+        job = self.get(job_id)
+        if job and job.video:
+            p = self.job_dir(job_id) / job.video
+            return p if p.exists() else None
+        return None
+
+    def job_dir(self, job_id: str) -> Path:
+        if not job_id.isalnum():
+            raise ValueError("bad job id")
+        return self._settings_fn().output_dir / "jobs" / job_id
+
+    def list(self) -> list[dict]:
+        with self._lock:
+            return [j.public() for j in sorted(self._jobs.values(), key=lambda j: -j.created)]
+
+    # ------------------------------------------------------------------ internals
+    def _save(self, job: Job) -> None:
+        try:
+            (self.job_dir(job.id) / "job.json").write_text(json.dumps(asdict(job)), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _log(self, job: Job, msg: str) -> None:
+        job.log.append(f"{time.strftime('%H:%M:%S')} {msg}")
+        del job.log[:-MAX_LOG]
+
+    def _run(self, job: Job, manifest: dict) -> None:
+        cancel = self._cancel[job.id]
+        s = self._settings_fn()
+
+        def progress(frac: float, msg: str) -> None:
+            job.progress = round(max(job.progress if job.state == RUNNING else 0.0, min(frac, 1.0)), 4)
+            if msg != job.message:
+                job.message = msg
+                self._log(job, msg)
+
+        with self._slot:  # wait for our turn
+            if cancel.is_set():
+                job.state, job.message, job.finished = CANCELLED, "Cancelled", time.time()
+                self._save(job)
+                return
+            job.state, job.started, job.message = RUNNING, time.time(), "Starting"
+            self._save(job)
+            out = self.job_dir(job.id) / "output.mp4"
+            try:
+                if job.backend == "preview":
+                    render_preview(manifest, out, s, progress, cancel.is_set)
+                else:
+                    run_vast(manifest, out, s, job.id, progress, cancel.is_set, lambda m: self._log(job, m))
+                job.video, job.state, job.progress, job.message = "output.mp4", DONE, 1.0, "Done"
+                job.duration_s = manifest["brief"]["length_s"]
+            except RenderError as e:
+                if str(e) == "cancelled" or cancel.is_set():
+                    job.state, job.message = CANCELLED, "Cancelled"
+                else:
+                    job.state, job.error, job.message = ERROR, str(e), "Failed"
+            except (VastError, ManifestError) as e:
+                job.state, job.error, job.message = ERROR, str(e), "Failed"
+            except Exception as e:  # unexpected: keep the traceback in the log, a short message in the UI
+                job.state, job.error, job.message = ERROR, f"Unexpected error: {e}", "Failed"
+                self._log(job, traceback.format_exc()[-1500:])
+            finally:
+                job.finished = time.time()
+                self._save(job)
+
+    def _prune(self) -> None:
+        s = self._settings_fn()
+        with self._lock:
+            done = sorted((j for j in self._jobs.values() if j.state in (DONE, ERROR, CANCELLED)), key=lambda j: j.created)
+            for j in done[: max(0, len(done) - s.max_jobs_kept)]:
+                self._jobs.pop(j.id, None)
+                self._cancel.pop(j.id, None)
+                shutil.rmtree(self.job_dir(j.id), ignore_errors=True)

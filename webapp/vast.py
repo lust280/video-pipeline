@@ -1,0 +1,309 @@
+"""Vast.ai backend: rent a GPU, run the upstream LTX text-to-video ComfyUI workflow per scene, assemble.
+
+Vast.ai REST API (https://docs.vast.ai/api-reference/introduction), base https://console.vast.ai/api/v0,
+auth `Authorization: Bearer $VAST_API_KEY`:
+    POST   /bundles/            search offers            -> {"offers": [...]}
+    PUT    /asks/{offer_id}/    create instance          -> {"success": true, "new_contract": <instance id>}
+    GET    /instances/{id}/     instance status          -> {"instances": {"actual_status": "running", "public_ipaddr", "ports", ...}}
+    DELETE /instances/{id}/     destroy instance (stops all billing)
+
+Two ways to get a ComfyUI server:
+  * COMFYUI_URL set  -> use that server directly (no Vast API calls, no key needed).
+  * VAST_API_KEY set -> rent an instance from VAST_TEMPLATE_HASH (a ComfyUI template from the Vast console)
+                        or VAST_COMFY_IMAGE (+ VAST_ONSTART that starts ComfyUI on 0.0.0.0:8188), and destroy it afterwards.
+
+Nothing here is run automatically by the test-suite against the real service; see README "Vast.ai" for caveats.
+"""
+from __future__ import annotations
+
+import copy
+import time
+from pathlib import Path
+from typing import Callable
+
+import requests
+
+from .assemble import RenderError, cleanup, join_clips, normalise_clip
+from .comfy import ComfyClient, ComfyError, load_workflow, missing_models, set_inputs
+from .config import REPO_ROOT, Settings, is_placeholder
+from .manifest import ASPECT_SIZE
+from .preview import find_ffmpeg
+
+ProgressFn = Callable[[float, str], None]
+CancelFn = Callable[[], bool]
+LogFn = Callable[[str], None]
+
+COMFY_INTERNAL_PORT = 8188
+# Base latent size per aspect (multiples of 32). The upstream LTX-2.5 graph upsamples x2 spatially.
+BASE_SIZE = {"9:16": (544, 960), "16:9": (960, 544), "1:1": (768, 768), "4:5": (640, 800)}
+
+
+class VastError(RuntimeError):
+    """Configuration or API failure with a message that is safe to show in the UI."""
+
+
+class VastClient:
+    def __init__(self, api_key: str, base: str = "https://console.vast.ai/api/v0"):
+        if is_placeholder(api_key):
+            raise VastError(
+                "VAST_API_KEY is not set (or still the YOUR_VAST_API_KEY placeholder). Create a key at "
+                "https://cloud.vast.ai/manage-keys/ and put it in the environment, or set COMFYUI_URL to an "
+                "already-running ComfyUI server. Use the 'preview' backend to render without any keys."
+            )
+        self.base = base.rstrip("/")
+        self.s = requests.Session()
+        self.s.headers.update({"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
+
+    def _call(self, method: str, path: str, **kw) -> dict:
+        try:
+            r = self.s.request(method, self.base + path, timeout=60, **kw)
+        except requests.RequestException as e:
+            raise VastError(f"Could not reach the Vast.ai API: {e}") from e
+        if r.status_code in (401, 403):
+            raise VastError("Vast.ai rejected the API key (HTTP %d). Check VAST_API_KEY and its permissions." % r.status_code)
+        if r.status_code == 429:
+            raise VastError("Vast.ai rate limit hit (HTTP 429); try again in a minute.")
+        if r.status_code >= 400:
+            raise VastError(f"Vast.ai API error HTTP {r.status_code} on {method} {path}: {r.text[:300]}")
+        try:
+            return r.json()
+        except ValueError:
+            return {}
+
+    def search_offers(self, s: Settings) -> list[dict]:
+        names = [n.strip() for n in s.vast_gpu_names.split(",") if n.strip()]
+        query = {
+            "verified": {"eq": True},
+            "rentable": {"eq": True},
+            "num_gpus": {"eq": 1},
+            "reliability": {"gte": 0.97},
+            "direct_port_count": {"gte": 1},
+            "disk_space": {"gte": s.vast_disk_gb},
+            "dph_total": {"lte": s.vast_max_dph},
+            "type": "on-demand",
+            "order": [["dph_total", "asc"]],
+            "limit": 40,
+        }
+        if names:
+            query["gpu_name"] = {"in": names}
+        offers = self._call("POST", "/bundles/", json=query).get("offers", []) or []
+        out = []
+        for o in offers:
+            ram = float(o.get("gpu_ram") or 0)
+            ram_gb = ram / 1000.0 if ram > 1000 else ram  # API reports MB; tolerate GB
+            if ram_gb >= s.vast_min_gpu_ram_gb and float(o.get("dph_total") or 0) <= s.vast_max_dph:
+                out.append(o)
+        return sorted(out, key=lambda o: float(o.get("dph_total") or 1e9))
+
+    def create_instance(self, offer_id: int, s: Settings, label: str) -> int:
+        body: dict = {"label": label, "disk": s.vast_disk_gb}
+        env = {f"-p {COMFY_INTERNAL_PORT}:{COMFY_INTERNAL_PORT}": "1"}
+        if s.vast_template_hash:
+            body["template_hash_id"] = s.vast_template_hash
+            body["env"] = env
+        else:
+            body.update({"image": s.vast_image, "runtype": "ssh_direct", "env": env})
+            if s.vast_onstart:
+                body["onstart"] = s.vast_onstart
+        res = self._call("PUT", f"/asks/{offer_id}/", json=body)
+        cid = res.get("new_contract")
+        if not res.get("success", True) or not cid:
+            raise VastError(f"Vast.ai did not create the instance: {str(res)[:300]}")
+        return int(cid)
+
+    def instance(self, iid: int) -> dict:
+        res = self._call("GET", f"/instances/{iid}/")
+        inst = res.get("instances", res)
+        if isinstance(inst, list):
+            inst = inst[0] if inst else {}
+        return inst or {}
+
+    def destroy(self, iid: int) -> None:
+        self._call("DELETE", f"/instances/{iid}/")
+
+    def list_instances(self) -> list[dict]:
+        res = self._call("GET", "/instances/")
+        inst = res.get("instances", [])
+        return inst if isinstance(inst, list) else [inst]
+
+
+def comfy_url_from_instance(inst: dict, scheme: str = "http") -> str | None:
+    """Build the public ComfyUI URL from a Vast instance record, or None if the port is not mapped yet."""
+    ports = inst.get("ports") or {}
+    mapped = ports.get(f"{COMFY_INTERNAL_PORT}/tcp")
+    ip = inst.get("public_ipaddr")
+    if mapped and ip:
+        return f"{scheme}://{str(ip).strip()}:{mapped[0]['HostPort']}"
+    return None
+
+
+def check_config(s: Settings) -> str | None:
+    """Return a user-facing configuration error for the vast backend, or None if it can start."""
+    if s.comfy_url_ok():
+        return None
+    if not s.vast_key_ok():
+        return ("The 'vast' backend needs VAST_API_KEY (get one at https://cloud.vast.ai/manage-keys/) "
+                "or COMFYUI_URL pointing to a running ComfyUI GPU server. Neither is set. "
+                "Use the 'preview' backend to render without keys.")
+    if not (s.vast_template_hash or s.vast_image):
+        return ("VAST_API_KEY is set, but there is nothing to rent: set VAST_TEMPLATE_HASH (a ComfyUI template from "
+                "the Vast console) or VAST_COMFY_IMAGE (+ VAST_ONSTART). See README, 'Connect Vast.ai'.")
+    return None
+
+
+def frames_for(seconds: float, fps: int = 24, max_frames: int = 241) -> int:
+    """LTX needs 8n+1 frames."""
+    n = max(1, round(seconds * fps / 8))
+    return min(8 * n + 1, max_frames)
+
+
+def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress: ProgressFn,
+             cancelled: CancelFn, log: LogFn) -> Path:
+    err = check_config(s)
+    if err:
+        raise VastError(err)
+    wf_path = (REPO_ROOT / s.comfy_workflow) if not Path(s.comfy_workflow).is_absolute() else Path(s.comfy_workflow)
+    if not wf_path.exists():
+        raise VastError(f"Workflow file not found: {wf_path}")
+    base_wf = load_workflow(wf_path)
+    ffmpeg = find_ffmpeg(s)
+    work = out_path.parent / (out_path.stem + "_work")
+    work.mkdir(parents=True, exist_ok=True)
+    vast: VastClient | None = None
+    instance_id: int | None = None
+    try:
+        # ---- 1. a ComfyUI server
+        if s.comfy_url_ok():
+            url = s.comfyui_url
+            log(f"Using existing ComfyUI server {url}")
+        else:
+            vast = VastClient(s.vast_api_key, s.vast_api_base)
+            progress(0.02, "Searching Vast.ai offers")
+            offers = vast.search_offers(s)
+            if not offers:
+                raise VastError(
+                    f"No Vast.ai offers match (GPU in [{s.vast_gpu_names}], >= {s.vast_min_gpu_ram_gb:g} GB VRAM, "
+                    f"<= ${s.vast_max_dph:.2f}/h, {s.vast_disk_gb} GB disk). Raise VAST_MAX_DPH or widen VAST_GPU_NAMES.")
+            offer = offers[0]
+            log(f"Renting offer {offer['id']}: {offer.get('gpu_name')} ~${float(offer.get('dph_total', 0)):.2f}/h")
+            progress(0.04, f"Renting {offer.get('gpu_name')} (~${float(offer.get('dph_total', 0)):.2f}/h)")
+            instance_id = vast.create_instance(int(offer["id"]), s, f"video-pipeline-{job_id}")
+            log(f"Created Vast instance {instance_id} (it is destroyed when this job ends)")
+            t0, url = time.time(), None
+            while time.time() - t0 < s.vast_boot_timeout_s:
+                if cancelled():
+                    raise RenderError("cancelled")
+                inst = vast.instance(instance_id)
+                st = inst.get("actual_status")
+                progress(0.05, f"Instance status: {st or 'provisioning'}")
+                if st in ("exited", "offline", "unknown"):
+                    raise VastError(f"Vast instance {instance_id} went to state '{st}': {inst.get('status_msg', '')[:200]}")
+                if st == "running":
+                    url = comfy_url_from_instance(inst, s.comfy_scheme)
+                    if url:
+                        break
+                time.sleep(10)
+            if not url:
+                raise VastError("The Vast instance did not expose ComfyUI (port 8188) in time.")
+            log(f"ComfyUI expected at {url}")
+
+        comfy = ComfyClient(url, s.comfyui_token, s.comfy_verify_tls)
+        progress(0.08, "Waiting for ComfyUI to start (models may still be downloading)")
+        comfy.wait_ready(s.comfy_ready_timeout_s, cancelled,
+                         lambda el: progress(0.08, f"Waiting for ComfyUI... {int(el)} s"))
+        missing = missing_models(base_wf, comfy.object_info())
+        if missing:
+            raise VastError("The ComfyUI server is missing what the workflow needs: " + "; ".join(missing[:6])
+                            + ". See skills/ltx25-image-to-video/references/requirements.md.")
+
+        # ---- 2. one text-to-video render per scene
+        brief = manifest["brief"]
+        fps = 24  # the upstream LTX graph is built for 24 fps
+        bw, bh = BASE_SIZE[brief["aspect"]]
+        scenes = manifest["scenes"]
+        n = len(scenes)
+        shot_files: list[Path] = []
+        for i, sc in enumerate(scenes):
+            if cancelled():
+                raise RenderError("cancelled")
+            frames = frames_for(sc["duration_s"], fps, s.max_shot_frames)
+            prompt = (f"{brief['style']}. " if brief["style"] else "") + sc["prompt"]
+            wf = set_inputs(copy.deepcopy(base_wf), {
+                "900.string_a": prompt, "356.width": bw, "356.height": bh, "356.length": frames,
+                "366.frames_number": frames, "338.noise_seed": 1000 + i, "339.noise_seed": 2000 + i,
+            })
+            lo, hi = 0.10 + 0.75 * i / n, 0.10 + 0.75 * (i + 1) / n
+            progress(lo, f"Rendering scene {i + 1}/{n} on GPU: {sc['title']}")
+            pid = comfy.submit(wf)
+            log(f"scene {sc['id']}: submitted prompt_id={pid} ({frames} frames @ {bw}x{bh} base)")
+            entry = comfy.wait(pid, s.shot_timeout_s, cancelled,
+                               lambda el, lo=lo, hi=hi, i=i: progress(min(hi - 0.01, lo + (hi - lo) * min(el / 300, 0.95)),
+                                                                        f"Scene {i + 1}/{n} rendering... {int(el)} s"))
+            shot_files.append(comfy.download_video(entry, work))
+            log(f"scene {sc['id']}: downloaded {shot_files[-1].name}")
+
+        # ---- 3. we have the clips: stop paying before the (CPU) assembly
+        if vast and instance_id and not s.vast_keep_instance:
+            progress(0.86, "Destroying GPU instance")
+            vast.destroy(instance_id)
+            log(f"Destroyed Vast instance {instance_id}")
+            instance_id = None
+
+        W, H = ASPECT_SIZE[brief["aspect"]]
+        tdur = manifest["transition"]["duration_s"] if n > 1 else 0.0
+        norm: list[Path] = []
+        for i, f in enumerate(shot_files):
+            progress(0.88 + 0.07 * i / n, f"Encoding scene {i + 1}/{n}")
+            length = scenes[i]["duration_s"] + (tdur if i < n - 1 else 0.0)
+            norm.append(normalise_clip(ffmpeg, f, work / f"norm_{i:02d}.mp4", W, H, fps, length, s.preview_preset, cancelled))
+        progress(0.96, "Joining scenes")
+        join_clips(ffmpeg, norm, [sc["duration_s"] for sc in scenes], manifest["transition"]["type"], tdur,
+                   W, H, fps, out_path, work, s.preview_preset, cancelled)
+        progress(1.0, "Done")
+        return out_path
+    except (ComfyError, requests.RequestException) as e:
+        if str(e) == "cancelled":
+            raise RenderError("cancelled") from e
+        raise VastError(str(e)) from e
+    finally:
+        if vast and instance_id and not s.vast_keep_instance:
+            try:  # never leave a billed GPU behind (failure, cancel or exception)
+                vast.destroy(instance_id)
+                log(f"Destroyed Vast instance {instance_id}")
+            except Exception as e:  # pragma: no cover - best effort, tell the user
+                log(f"WARNING: could not destroy Vast instance {instance_id}: {e}. Destroy it in the Vast console!")
+        cleanup(work)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m webapp.vast check|list|cleanup` - small ops helper."""
+    import argparse
+
+    from .config import get_settings
+
+    ap = argparse.ArgumentParser(prog="python -m webapp.vast")
+    ap.add_argument("cmd", choices=["check", "list", "cleanup"])
+    a = ap.parse_args(argv)
+    s = get_settings()
+    if a.cmd == "check":
+        err = check_config(s)
+        print("OK" if not err else f"NOT READY: {err}")
+        return 0 if not err else 1
+    try:
+        c = VastClient(s.vast_api_key, s.vast_api_base)
+        insts = [i for i in c.list_instances() if str(i.get("label", "")).startswith("video-pipeline-")]
+        for i in insts:
+            print(i.get("id"), i.get("label"), i.get("actual_status"), i.get("dph_total"))
+            if a.cmd == "cleanup":
+                c.destroy(int(i["id"]))
+                print("  destroyed")
+        if not insts:
+            print("no video-pipeline-* instances")
+        return 0
+    except VastError as e:
+        print(f"ERROR: {e}")
+        return 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

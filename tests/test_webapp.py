@@ -1,0 +1,203 @@
+"""Run with: pytest -q   (needs requirements-dev.txt; renders real MP4s with the bundled ffmpeg)"""
+import json
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from webapp import vast
+from webapp.config import Settings, get_settings
+from webapp.manifest import ManifestError, default_manifest, load_and_normalize, normalize, parse_manifest, to_director_manifest
+from webapp.preview import find_ffmpeg, render_preview
+
+SMALL = {
+    "id": "t", "title": "tiny", "brief": {"aspect": "9:16", "fps": 24},
+    "transition": {"type": "fade", "duration_s": 0.4},
+    "scenes": [{"id": "a", "stage": "old", "title": "A", "caption": "a", "duration_s": 2},
+               {"id": "b", "stage": "reveal", "title": "B", "caption": "b", "duration_s": 2}],
+}
+
+
+def duration(path: Path) -> float:
+    r = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
+    h, m, s = r.stderr.split("Duration:")[1].split(",")[0].strip().split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch, tmp_path):
+    for k in ("VAST_API_KEY", "COMFYUI_URL", "VAST_TEMPLATE_HASH", "VAST_COMFY_IMAGE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setenv("PREVIEW_X264_PRESET", "ultrafast")
+
+
+def test_default_manifest_is_30_40_seconds():
+    m = normalize(default_manifest())
+    assert 30 <= m["brief"]["length_s"] <= 40
+    assert [s["stage"] for s in m["scenes"]] == ["old", "demolition", "painting", "cabinets", "island", "reveal"]
+
+
+def test_parse_yaml_and_plain_prompt():
+    assert normalize(parse_manifest("id: x\nscenes:\n  - {id: a, duration_s: 4}\n"))["scenes"][0]["id"] == "a"
+    assert len(load_and_normalize("a kitchen glow-up")["scenes"]) == 6
+
+
+@pytest.mark.parametrize("bad", ["", "{not json", '{"scenes": []}', json.dumps({"scenes": [{"duration_s": 1000}]})])
+def test_bad_manifests_rejected(bad):
+    with pytest.raises(ManifestError):
+        load_and_normalize(bad)
+
+
+def test_placeholder_values_are_ignored(monkeypatch):
+    monkeypatch.setenv("VAST_API_KEY", "YOUR_VAST_API_KEY")
+    assert not get_settings().vast_key_ok()
+
+
+def test_vast_missing_key_is_a_clear_error():
+    msg = vast.check_config(get_settings())
+    assert msg and "VAST_API_KEY" in msg and "COMFYUI_URL" in msg
+    with pytest.raises(vast.VastError):
+        vast.VastClient("YOUR_VAST_API_KEY")
+
+
+def test_vast_needs_template_or_image(monkeypatch):
+    monkeypatch.setenv("VAST_API_KEY", "k")
+    assert "VAST_TEMPLATE_HASH" in vast.check_config(get_settings())
+    monkeypatch.setenv("VAST_TEMPLATE_HASH", "abc")
+    assert vast.check_config(get_settings()) is None
+
+
+def test_offer_search_and_port_mapping(monkeypatch):
+    monkeypatch.setenv("VAST_API_KEY", "k")
+    c = vast.VastClient("k")
+    calls = []
+
+    def fake(method, path, **kw):
+        calls.append((method, path, kw))
+        return {"offers": [{"id": 1, "gpu_name": "RTX 4090", "gpu_ram": 24564, "dph_total": 0.5},
+                           {"id": 2, "gpu_name": "RTX 3060", "gpu_ram": 12288, "dph_total": 0.1},
+                           {"id": 3, "gpu_name": "RTX 4090", "gpu_ram": 24, "dph_total": 0.4}]}
+
+    c._call = fake
+    offers = c.search_offers(get_settings())
+    assert [o["id"] for o in offers] == [3, 1]  # 12 GB card filtered out, cheapest first; MB and GB both understood
+    assert calls[0][0:2] == ("POST", "/bundles/") and calls[0][2]["json"]["verified"] == {"eq": True}
+    inst = {"actual_status": "running", "public_ipaddr": "1.2.3.4 ", "ports": {"8188/tcp": [{"HostIp": "0.0.0.0", "HostPort": "40123"}]}}
+    assert vast.comfy_url_from_instance(inst) == "http://1.2.3.4:40123"
+    assert vast.comfy_url_from_instance({"ports": {}}) is None
+    assert vast.frames_for(5) == 121 and vast.frames_for(7) == 169 and vast.frames_for(100) == 241
+
+
+def test_preview_render_small(tmp_path):
+    m = normalize(SMALL)
+    out = render_preview(m, tmp_path / "o.mp4", get_settings(), scale=0.25)
+    assert out.exists() and abs(duration(out) - 4.0) < 0.2
+
+
+def test_api_preview_job_end_to_end():
+    from webapp.main import app
+
+    c = TestClient(app)
+    assert c.get("/healthz").json()["status"] == "ok"
+    assert "<textarea" in c.get("/").text
+    cfg = c.get("/api/config").json()
+    assert cfg["backends"]["preview"]["available"] and not cfg["backends"]["vast"]["available"]
+    r = c.post("/api/jobs", json={"manifest": json.dumps(SMALL), "backend": "preview"})
+    assert r.status_code == 202
+    jid = r.json()["id"]
+    for _ in range(120):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["state"] in ("done", "error"):
+            break
+        time.sleep(0.5)
+    assert j["state"] == "done", j
+    v = c.get(j["video_url"])
+    assert v.status_code == 200 and v.headers["content-type"] == "video/mp4" and v.content[4:8] == b"ftyp"
+    assert "attachment" in c.get(j["download_url"]).headers["content-disposition"]
+    # bad input and missing backend config are 400s with a readable message
+    assert c.post("/api/jobs", json={"manifest": "{oops", "backend": "preview"}).status_code == 400
+    r = c.post("/api/jobs", json={"manifest": json.dumps(SMALL), "backend": "vast"})
+    assert r.status_code == 400 and "VAST_API_KEY" in r.json()["detail"]
+    assert c.get("/api/jobs/nope").status_code == 404
+
+
+def test_director_manifest_shape():
+    d = to_director_manifest(default_manifest())
+    assert d["schema_version"] == "1.0" and len(d["shots"]) == 6 and d["brief"]["aspect"] == "9:16"
+
+
+# ---- a fake ComfyUI server proves the whole vast pipeline (COMFYUI_URL mode) without a GPU or keys
+class FakeComfy(BaseHTTPRequestHandler):
+    clip: bytes = b""
+    submitted: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, obj, code=200):
+        b = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path.startswith("/system_stats"):
+            return self._json({"system": {}})
+        if self.path.startswith("/object_info"):
+            wf = json.loads((Path(__file__).resolve().parent.parent / "skills/ltx25-image-to-video/workflows/ltx25_t2v.api.json").read_text())
+            info = {n["class_type"]: {"input": {"required": {}}} for n in wf.values()}
+            for n in wf.values():
+                f = {"UNETLoader": "unet_name", "VAELoader": "vae_name", "CLIPLoader": "clip_name", "LatentUpscaleModelLoader": "model_name"}.get(n["class_type"])
+                if f:
+                    info[n["class_type"]]["input"]["required"].setdefault(f, [[]])[0].append(n["inputs"][f])
+            return self._json(info)
+        if self.path.startswith("/history/"):
+            pid = self.path.split("/")[2].split("?")[0]
+            return self._json({pid: {"status": {"status_str": "success", "completed": True},
+                                     "outputs": {"75": {"images": [{"filename": "scene.mp4", "subfolder": "video", "type": "output"}], "animated": [True]}}}})
+        if self.path.startswith("/view"):
+            self.send_response(200); self.send_header("Content-Type", "video/mp4"); self.send_header("Content-Length", str(len(self.clip))); self.end_headers(); self.wfile.write(self.clip)
+            return
+        self._json({}, 404)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        if self.path == "/prompt":
+            self.submitted.append(body["prompt"])
+            return self._json({"prompt_id": f"p{len(self.submitted)}"})
+        self._json({})
+
+
+def test_vast_pipeline_against_fake_comfyui(monkeypatch, tmp_path):
+    clip = tmp_path / "scene.mp4"
+    subprocess.run([find_ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=272x480:rate=24:duration=3",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(clip)], check=True)
+    FakeComfy.clip, FakeComfy.submitted = clip.read_bytes(), []
+    srv = HTTPServer(("127.0.0.1", 0), FakeComfy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("COMFYUI_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("PREVIEW_X264_PRESET", "ultrafast")
+    s = get_settings()
+    m = normalize(SMALL)
+    msgs = []
+    out = vast.run_vast(m, tmp_path / "v.mp4", s, "t1", lambda f, t: msgs.append(t), lambda: False, lambda t: None)
+    srv.shutdown()
+    assert abs(duration(out) - 4.0) < 0.2
+    assert len(FakeComfy.submitted) == 2
+    wf = FakeComfy.submitted[0]
+    assert wf["356"]["inputs"]["length"] == 49 and wf["366"]["inputs"]["frames_number"] == 49
+    assert wf["356"]["inputs"]["width"] == 544
+    assert wf["900"]["inputs"]["string_a"].endswith(m["scenes"][0]["prompt"])
+
+
+def test_director_manifest_validates_with_upstream_tool(tmp_path):
+    import sys
+
+    f = tmp_path / "m.json"
+    f.write_text(json.dumps(to_director_manifest(default_manifest())))
+    root = Path(__file__).resolve().parent.parent
+    r = subprocess.run([sys.executable, str(root / "skills/video-director/scripts/direct.py"), "validate", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0 and '"valid": true' in r.stdout, r.stdout + r.stderr

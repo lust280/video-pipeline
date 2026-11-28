@@ -1,0 +1,8 @@
+fastapi>=0.110,<1
+uvicorn>=0.29,<1
+pydantic>=2.6,<3
+requests>=2.31,<3
+PyYAML>=6.0,<7
+Pillow>=10.3
+imageio-ffmpeg>=0.5.1
+python-dotenv>=1.0
