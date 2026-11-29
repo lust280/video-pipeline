@@ -228,12 +228,16 @@ class FakeComfy(BaseHTTPRequestHandler):
         if self.path.startswith("/system_stats"):
             return self._json({"system": {}})
         if self.path.startswith("/object_info"):
-            wf = json.loads((Path(__file__).resolve().parent.parent / get_settings().comfy_workflow).read_text())
-            info = {n["class_type"]: {"input": {"required": {}}} for n in wf.values()}
-            for n in wf.values():
-                f = {"UNETLoader": "unet_name", "UnetLoaderGGUF": "unet_name", "VAELoader": "vae_name", "CLIPLoader": "clip_name", "LatentUpscaleModelLoader": "model_name"}.get(n["class_type"])
-                if f:
-                    info[n["class_type"]]["input"]["required"].setdefault(f, [[]])[0].append(n["inputs"][f])
+            root = Path(__file__).resolve().parent.parent
+            s = get_settings()
+            info = {}
+            for rel in (s.comfy_workflow, s.comfy_i2v_workflow):
+                wf = json.loads((root / rel).read_text())
+                for n in wf.values():
+                    info.setdefault(n["class_type"], {"input": {"required": {}}})
+                    f = {"UNETLoader": "unet_name", "UnetLoaderGGUF": "unet_name", "VAELoader": "vae_name", "CLIPLoader": "clip_name", "LatentUpscaleModelLoader": "model_name"}.get(n["class_type"])
+                    if f:
+                        info[n["class_type"]]["input"]["required"].setdefault(f, [[]])[0].append(n["inputs"][f])
             return self._json(info)
         if self.path.startswith("/history/"):
             pid = self.path.split("/")[2].split("?")[0]
@@ -245,7 +249,10 @@ class FakeComfy(BaseHTTPRequestHandler):
         self._json({}, 404)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.startswith("/upload/image"):
+            return self._json({"name": "start.jpg", "subfolder": "", "type": "input"})
+        body = json.loads(raw or b"{}")
         if self.path == "/prompt":
             self.submitted.append(body["prompt"])
             return self._json({"prompt_id": f"p{len(self.submitted)}"})
@@ -268,10 +275,17 @@ def test_vast_pipeline_against_fake_comfyui(monkeypatch, tmp_path):
     srv.shutdown()
     assert abs(duration(out) - 4.0) < 0.2
     assert len(FakeComfy.submitted) == 2
-    wf = FakeComfy.submitted[0]
-    assert wf["356"]["inputs"]["length"] == 49 and wf["366"]["inputs"]["frames_number"] == 49
-    assert wf["356"]["inputs"]["width"] == 544
-    assert wf["900"]["inputs"]["string_a"].endswith(m["scenes"][0]["prompt"])
+    first, second = FakeComfy.submitted
+    assert first["356"]["inputs"]["length"] == 49 and first["366"]["inputs"]["frames_number"] == 49
+    assert first["356"]["inputs"]["width"] == 544
+    assert first["900"]["inputs"]["string_a"].endswith(m["scenes"][0]["prompt"])
+    assert "The exact same kitchen" in first["900"]["inputs"]["string_a"]
+    assert "camera movement" in first["373"]["inputs"]["text"]
+    assert "401" not in first  # scene 1 is text-to-video
+    assert second["401"]["class_type"] == "LoadImage"
+    assert second["401"]["inputs"]["image"] == "start.jpg"
+    assert second["377"]["inputs"]["video_latent"][0] == "357"
+    assert "Continue from the start frame" in second["900"]["inputs"]["string_a"]
 
 
 def test_director_manifest_validates_with_upstream_tool(tmp_path):
@@ -484,3 +498,57 @@ def test_startup_cleanup_skipped_when_keeping_but_manual_cleanup_destroys(monkey
     r = c.post("/api/vast/cleanup", headers={"X-Admin-Token": "secret"})
     assert r.status_code == 200 and r.json()["destroyed"] == [42]
     assert destroyed == [42]
+
+
+def test_i2v_workflow_uses_same_gguf_models_as_t2v():
+    from webapp.comfy import load_workflow
+    from webapp.config import REPO_ROOT
+    from webapp.chain import NEGATIVE_PROMPT
+
+    t2v = load_workflow(REPO_ROOT / "webapp/workflows/ltx25_t2v_gguf.api.json")
+    i2v = load_workflow(REPO_ROOT / "webapp/workflows/ltx25_i2v_gguf.api.json")
+    for nid in ("384", "385", "386", "387", "371"):
+        assert i2v[nid]["inputs"] == t2v[nid]["inputs"]
+    assert i2v["401"]["class_type"] == "LoadImage"
+    assert i2v["357"]["class_type"] == "LTXVImgToVideoInplace"
+    assert i2v["377"]["inputs"]["video_latent"][0] == "357"
+    assert i2v["340"]["inputs"]["video_latent"][0] == "349"
+    assert "people" in NEGATIVE_PROMPT and "camera pan" in NEGATIVE_PROMPT
+    for nid, node in i2v.items():
+        for val in node["inputs"].values():
+            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+                assert val[0] in i2v, f"{nid} links to missing {val[0]}"
+
+
+def test_independent_t2v_flag_skips_chaining(monkeypatch, tmp_path):
+    srv = _fake_comfy_clip(tmp_path)
+    monkeypatch.setenv("COMFYUI_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("VAST_SCENE_CHAIN", "0")
+    monkeypatch.setenv("PREVIEW_X264_PRESET", "ultrafast")
+    FakeComfy.submitted = []
+    out = vast.run_vast(normalize(SMALL), tmp_path / "indep.mp4", get_settings(), "t0",
+                        lambda f, t: None, lambda: False, lambda t: None)
+    srv.shutdown()
+    assert abs(duration(out) - 4.0) < 0.2
+    assert len(FakeComfy.submitted) == 2
+    assert all("401" not in wf for wf in FakeComfy.submitted)
+
+
+def test_extract_last_frame_writes_jpeg(tmp_path):
+    from webapp.assemble import extract_last_frame
+    from PIL import Image
+
+    clip = tmp_path / "c.mp4"
+    subprocess.run([find_ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi",
+                    "-i", "testsrc=size=320x240:rate=24:duration=1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], check=True)
+    dest = extract_last_frame(find_ffmpeg(), clip, tmp_path / "last.jpg", 1080, 1920)
+    with Image.open(dest) as im:
+        assert im.size == (1080, 1920) and im.format == "JPEG"
+
+
+def test_config_reports_scene_chain_on_by_default():
+    from webapp.main import app
+
+    cfg = TestClient(app).get("/api/config").json()
+    assert cfg["backends"]["vast"]["scene_chain"] is True

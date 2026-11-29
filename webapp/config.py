@@ -80,8 +80,13 @@ class Settings:
     comfy_verify_tls: bool = field(default_factory=lambda: _env("COMFY_VERIFY_TLS", "1") not in ("0", "false", "no"))
     max_shot_frames: int = field(default_factory=lambda: int(_env("MAX_SHOT_FRAMES", "241")))
     vast_keep_instance: bool = field(default_factory=lambda: _env("VAST_KEEP_INSTANCE", "0") in ("1", "true", "yes"))
+    # Default: chain scenes (T2V then I2V from the previous last frame). Set to 0 for independent T2V.
+    vast_scene_chain: bool = field(default_factory=lambda: _env("VAST_SCENE_CHAIN", "1") in ("1", "true", "yes"))
     comfy_workflow: str = field(
         default_factory=lambda: _env("COMFY_WORKFLOW", "webapp/workflows/ltx25_t2v_gguf.api.json")
+    )
+    comfy_i2v_workflow: str = field(
+        default_factory=lambda: _env("COMFY_I2V_WORKFLOW", "webapp/workflows/ltx25_i2v_gguf.api.json")
     )
 
     def __post_init__(self) -> None:

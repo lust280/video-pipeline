@@ -64,6 +64,20 @@ def has_audio(ffmpeg: str, path: Path) -> bool:
     return "Audio:" in (r.stderr or "")
 
 
+def extract_last_frame(ffmpeg: str, src: Path, dst: Path, width: int | None = None,
+                       height: int | None = None, cancel: CancelFn | None = None) -> Path:
+    """Grab the last frame of a clip (ffmpeg -sseof -0.05) as a JPEG, optionally resized."""
+    vf = "format=yuv420p"
+    if width and height:
+        vf = (f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+              f"crop={width}:{height},setsar=1,{vf}")
+    run(ffmpeg_cmd(ffmpeg, "-sseof", "-0.05", "-i", str(src), "-frames:v", "1", "-q:v", "2",
+                   "-vf", vf, str(dst)), cancel)
+    if not dst.exists() or dst.stat().st_size == 0:
+        raise RenderError(f"Could not extract the last frame from {src.name}.")
+    return dst
+
+
 def normalise_clip(ffmpeg: str, src: Path, dst: Path, W: int, H: int, fps: int, length: float,
                    preset: str, cancel: CancelFn | None = None) -> Path:
     """Re-encode `src` to exactly WxH @ fps, `length` seconds, with a stereo audio track (silent if none)."""

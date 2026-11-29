@@ -24,7 +24,8 @@ from typing import Callable
 
 import requests
 
-from .assemble import RenderError, cleanup, join_clips, join_cut_clips, normalise_clip
+from .assemble import RenderError, cleanup, extract_last_frame, join_clips, join_cut_clips, normalise_clip
+from .chain import I2V_NODES, NEGATIVE_PROMPT, scene_prompt
 from .comfy import ComfyClient, ComfyError, load_workflow, missing_models, set_inputs
 from .config import REPO_ROOT, Settings, is_placeholder
 from .manifest import ASPECT_SIZE
@@ -273,15 +274,24 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
     err = check_config(s)
     if err:
         raise VastError(err)
-    wf_path = (REPO_ROOT / s.comfy_workflow) if not Path(s.comfy_workflow).is_absolute() else Path(s.comfy_workflow)
+    def _wf(path: str) -> Path:
+        return Path(path) if Path(path).is_absolute() else REPO_ROOT / path
+
+    wf_path = _wf(s.comfy_workflow)
     if not wf_path.exists():
         raise VastError(f"Workflow file not found: {wf_path}")
     base_wf = load_workflow(wf_path)
     reference_count = manifest.get("reference_count", 0)
     guides = None
+    i2v_wf = None
     if reference_count:
         base_wf = load_workflow(REPO_ROOT / "webapp/workflows/ltx25_t2v_gguf.api.json")
         guides = load_workflow(REPO_ROOT / "skills/ltx25-image-to-video/workflows/ltx25_start_frame_i2v.api.json")
+    elif s.vast_scene_chain:
+        i2v_path = _wf(s.comfy_i2v_workflow)
+        if not i2v_path.exists():
+            raise VastError(f"I2V workflow file not found: {i2v_path}")
+        i2v_wf = load_workflow(i2v_path)
     ffmpeg = find_ffmpeg(s)
     work = out_path.parent / (out_path.stem + "_work")
     work.mkdir(parents=True, exist_ok=True)
@@ -360,10 +370,25 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
         comfy.wait_ready(s.comfy_ready_timeout_s, cancelled, tick)
         log("ComfyUI is up")
         info = comfy.object_info()
-        missing = missing_models(base_wf, info)
+        needed = [base_wf] + ([i2v_wf] if i2v_wf else [])
+        missing = []
+        for wf in needed:
+            missing.extend(missing_models(wf, info))
+        if i2v_wf:
+            missing.extend(f"node type {n} is not installed" for n in I2V_NODES if n not in info)
+        # I2V GGUF uses the same five weight files as T2V; there is nothing extra to download
+        # on a warm kept instance, and no restart is required when those files are already there.
         if missing:
-            raise VastError("The ComfyUI server is missing what the workflow needs: " + "; ".join(missing[:6])
-                            + ". See skills/ltx25-image-to-video/references/requirements.md.")
+            raise VastError(
+                "The ComfyUI server is missing what the workflow needs: " + "; ".join(missing[:6])
+                + ". The I2V graph uses the same GGUF models as T2V (no extra weights). "
+                "If this instance was started from an older image, destroy it with POST /api/vast/cleanup "
+                "and start a new job so boot downloads a current setup. "
+                "See skills/ltx25-image-to-video/references/requirements.md."
+            )
+        if i2v_wf:
+            log("Scene chaining is on: scene 1 is text-to-video; later scenes are image-to-video "
+                "from the previous last frame (same GGUF models, no extra download).")
 
         references = []
         if guides:
@@ -379,10 +404,11 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
                 references.append(comfy.upload_image(out_path.parent / f"reference-{i}.jpg",
                                                      f"vp-{job_id}-reference-{i}.jpg"))
 
-        # ---- 2. render each shot with its adjacent frames when available
+        # ---- 2. render each shot (chained I2V, or start/end reference frames when provided)
         brief = manifest["brief"]
         fps = 24  # the upstream LTX graph is built for 24 fps
         bw, bh = BASE_SIZE[brief["aspect"]]
+        W, H = ASPECT_SIZE[brief["aspect"]]
         scenes = manifest["scenes"]
         n = len(scenes)
         shot_files: list[Path] = []
@@ -390,17 +416,30 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             if cancelled():
                 raise RenderError("cancelled")
             frames = frames_for(sc["duration_s"], fps, s.max_shot_frames)
-            prompt = (f"{brief['style']}. " if brief["style"] else "") + sc["prompt"]
-            wf = set_inputs(copy.deepcopy(base_wf), {
+            chained = bool(i2v_wf) and i > 0 and shot_files
+            prompt = sc["prompt"] if guides else scene_prompt(brief, sc, chained=bool(i2v_wf), index=i)
+            graph = i2v_wf if chained else base_wf
+            sets = {
                 "900.string_a": prompt, "356.width": bw, "356.height": bh, "356.length": frames,
                 "366.frames_number": frames, "338.noise_seed": 1000 + i, "339.noise_seed": 2000 + i,
-            })
+            }
+            if not guides:
+                sets["373.text"] = NEGATIVE_PROMPT
+            wf = set_inputs(copy.deepcopy(graph), sets)
             if guides:
                 condition_workflow(wf, guides, references[i], references[i + 1])
+            elif chained:
+                progress(0.10 + 0.75 * i / n, f"Extracting last frame for scene {i + 1}/{n}")
+                frame_path = work / f"last_{i:02d}.jpg"
+                extract_last_frame(ffmpeg, shot_files[-1], frame_path, W, H, cancelled)
+                uploaded = comfy.upload_image(frame_path, f"vp-{job_id}-s{i:02d}.jpg")
+                set_inputs(wf, {"401.image": uploaded})
+                log(f"scene {sc['id']}: chaining from last frame of scene {i} ({uploaded})")
             lo, hi = 0.10 + 0.75 * i / n, 0.10 + 0.75 * (i + 1) / n
-            progress(lo, f"Rendering scene {i + 1}/{n} on GPU: {sc['title']}")
+            kind = "I2V" if chained else "T2V"
+            progress(lo, f"Rendering scene {i + 1}/{n} on GPU ({kind}): {sc['title']}")
             pid = comfy.submit(wf)
-            log(f"scene {sc['id']}: submitted prompt_id={pid} ({frames} frames @ {bw}x{bh} base)")
+            log(f"scene {sc['id']}: submitted {kind} prompt_id={pid} ({frames} frames @ {bw}x{bh} base)")
             entry = comfy.wait(pid, s.shot_timeout_s, cancelled,
                                lambda el, lo=lo, hi=hi, i=i: progress(min(hi - 0.01, lo + (hi - lo) * min(el / 300, 0.95)),
                                                                         f"Scene {i + 1}/{n} rendering... {int(el)} s"))
@@ -418,8 +457,7 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             log(f"Keeping Vast instance {instance_id} running{rate} for the next job. "
                 "POST /api/vast/cleanup to destroy it.")
 
-        W, H = ASPECT_SIZE[brief["aspect"]]
-        tdur = manifest["transition"]["duration_s"] if n > 1 else 0.0
+        tdur = 0.0 if i2v_wf else (manifest["transition"]["duration_s"] if n > 1 else 0.0)
         norm: list[Path] = []
         for i, f in enumerate(shot_files):
             progress(0.88 + 0.07 * i / n, f"Encoding scene {i + 1}/{n}")

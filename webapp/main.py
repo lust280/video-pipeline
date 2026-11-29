@@ -162,6 +162,7 @@ def api_config():
                     else "rent a Vast.ai GPU"
                 ),
                 "keep_instance": s.vast_keep_instance,
+                "scene_chain": s.vast_scene_chain,
                 "reason": vast_err,
             },
         },

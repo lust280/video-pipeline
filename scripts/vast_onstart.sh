@@ -75,6 +75,7 @@ say "installing Python packages + downloading models in parallel"
     && echo ok > /root/vp-pip.done || echo fail > /root/vp-pip.done ) &
 
 # ---- 3. models (huggingface_hub with hf_xet; set HF_TOKEN in the instance env only if HF rate-limits) ----
+# These five files are used by both the T2V and I2V GGUF graphs; I2V needs no extra weights.
 "$PY" -m pip install -q --no-cache-dir -U "huggingface_hub[hf_xet]>=0.34" >> /root/vp-pip-hf.log 2>&1 \
   || { say "ERROR: pip install huggingface_hub failed: $(tail -c 600 /root/vp-pip-hf.log)"; exit 1; }
 mkdir -p "$C/models/diffusion_models" "$C/models/text_encoders" "$C/models/vae" "$C/models/latent_upscale_models"
