@@ -19,6 +19,7 @@ from . import __version__
 from .config import WEBAPP_DIR, get_settings
 from .jobs import JobManager
 from .manifest import ManifestError, default_manifest, load_and_normalize, to_director_manifest
+from .automatic_references import image_api_key
 from .planner import plan_video
 from .vast import VastClient, VastError, check_config
 
@@ -37,7 +38,7 @@ class JobRequest(BaseModel):
 class RenovationRequest(BaseModel):
     brief: str = Field(max_length=2500)
     duration: int
-    frames: list[str] = Field(min_length=7, max_length=7)
+    frames: list[str] | None = Field(default=None, min_length=7, max_length=7)
 
 
 class ManifestRequest(BaseModel):
@@ -164,6 +165,7 @@ def api_config():
                 ),
                 "keep_instance": s.vast_keep_instance,
                 "scene_chain": s.vast_scene_chain,
+                "automatic_references": bool(image_api_key()),
                 "reason": vast_err,
             },
         },

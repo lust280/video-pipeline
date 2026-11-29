@@ -122,3 +122,40 @@ def test_optional_model_planner_preserves_original_brief_and_new_location(monkey
     assert plan["brief"]["prompt"].startswith("Лиса")
     assert plan["scenes"][1]["continue_previous"] is False
     assert plan["scenes"][1]["prompt"] == "A girl opens a door"
+
+
+def test_automatic_references_edit_one_shared_anchor(monkeypatch):
+    from webapp import automatic_references as images
+
+    monkeypatch.setenv("VIDEO_IMAGE_API_KEY", "test-only")
+    data = BytesIO()
+    Image.new("RGB", (120, 200)).save(data, "JPEG")
+    jpeg = data.getvalue()
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [{"b64_json": base64.b64encode(jpeg).decode()}]}
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        return Response()
+
+    monkeypatch.setattr(images.requests, "post", post)
+    frames = images.generate_references("Spacious kitchen with a small oak island.", lambda *_: None, lambda: False)
+    assert len(frames) == 7
+    assert calls[0][0].endswith("/generations")
+    assert all(url.endswith("/edits") and args["files"]["image"][1] == jpeg for url, args in calls[1:])
+    assert "no island" in calls[1][1]["data"]["prompt"]
+
+
+def test_automatic_renovation_reports_missing_image_configuration(monkeypatch):
+    monkeypatch.delenv("VIDEO_IMAGE_API_KEY", raising=False)
+    response = TestClient(app).post("/api/renovation-jobs", json={
+        "brief": "Install oak cabinets.", "duration": 36,
+    })
+    assert response.status_code == 400
+    assert "not configured" in response.json()["detail"]

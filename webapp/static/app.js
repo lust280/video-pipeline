@@ -15,6 +15,7 @@
   const hint = $("backend-hint");
   const useReferences = $("use-references");
   const referenceFields = $("reference-fields");
+  const autoReferences = $("auto-references");
   const frameInputs = [...referenceFields.querySelectorAll('input[type="file"]')];
   const review = $("plan-review");
   const sceneList = $("plan-scenes");
@@ -49,8 +50,15 @@
     const supportsReferences = backend === "vast";
     useReferences.disabled = planning || busy || !supportsReferences;
     referenceFields.hidden = !supportsReferences || !useReferences.checked;
+    const automatic = Boolean(vast?.automatic_references) && autoReferences.checked;
+    autoReferences.disabled = !vast?.automatic_references || busy;
+    $("manual-reference-grid").hidden = automatic;
+    $("manual-reference-hint").hidden = automatic;
+    $("auto-reference-hint").textContent = !backends ? "Checking image generation availability…"
+      : !vast?.automatic_references ? "Automatic image generation is not configured."
+      : automatic ? "Generates seven billable reference images before starting GPU rendering." : "";
     for (const input of frameInputs) {
-      input.required = !referenceFields.hidden;
+      input.required = !referenceFields.hidden && !automatic;
     }
     $("renovation").disabled = busy;
     hint.textContent = backend === "preview"
@@ -160,6 +168,7 @@
   }
 
   useReferences.addEventListener("change", updateMode);
+  autoReferences.addEventListener("change", updateMode);
 
   function clearPlan() {
     plan = null;
@@ -250,7 +259,8 @@
       let job;
       if (guided) {
         status.textContent = "Preparing reference frames…";
-        const frames = await Promise.all(frameInputs.map((input) => encodeFrame(input.files[0])));
+        const automatic = Boolean(backends?.vast?.automatic_references) && autoReferences.checked;
+        const frames = automatic ? null : await Promise.all(frameInputs.map((input) => encodeFrame(input.files[0])));
         job = await post("/api/renovation-jobs", { brief: manifest, duration: Number($("duration").value), frames });
       } else {
         job = await post("/api/jobs", { manifest: JSON.stringify(plan), backend });

@@ -56,12 +56,12 @@ def renovation_manifest(brief: str, duration: int) -> dict:
     })
 
 
-def reference_frames(encoded: list[str]) -> list[bytes]:
+def reference_frames(encoded: list[str], *, max_encoded_size: int = 1_400_000) -> list[bytes]:
     if len(encoded) != len(REFERENCE_LABELS):
         raise ManifestError("Upload all seven reference frames.")
     frames = []
     for label, value in zip(REFERENCE_LABELS, encoded, strict=True):
-        if len(value) > 1_400_000:
+        if len(value) > max_encoded_size:
             raise ManifestError(f"{label}: image exceeds the upload limit.")
         try:
             data = base64.b64decode(value, validate=True)

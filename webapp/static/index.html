@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Video Studio</title>
-  <link rel="stylesheet" href="/static/style.css?v=video-plan">
-  <script src="/static/app.js?v=video-plan" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=auto-references">
+  <script src="/static/app.js?v=auto-references" defer></script>
 </head>
 <body>
   <header class="site-header"><span class="brand-icon" aria-hidden="true">▶</span> Video Studio</header>
@@ -18,10 +18,12 @@
         <legend>Renovation continuity</legend>
         <label><input id="use-references" type="checkbox"> Guide scenes with reference frames</label>
         <div id="reference-fields" hidden>
-          <p class="muted">Use seven views of the same room from the same camera position. Each image ends one scene and starts the next. Use portrait JPEG, PNG or WebP files up to 1 MB each.</p>
+          <label><input type="checkbox" id="auto-references" checked> Generate reference images from the prompt</label>
+          <p class="muted" id="auto-reference-hint"></p>
+          <p class="muted" id="manual-reference-hint">Use seven views of the same room from the same camera position. Each image ends one scene and starts the next. Use portrait JPEG, PNG or WebP files up to 1 MB each.</p>
           <label for="duration">Video length</label>
           <select id="duration"><option value="36">36 seconds</option><option value="40">40 seconds</option><option value="45">45 seconds</option></select>
-          <div class="reference-grid">
+          <div class="reference-grid" id="manual-reference-grid">
           <label>1. Original kitchen<input type="file" accept="image/jpeg,image/png,image/webp"></label>
           <label>2. Ready for demolition<input type="file" accept="image/jpeg,image/png,image/webp"></label>
           <label>3. Stripped kitchen<input type="file" accept="image/jpeg,image/png,image/webp"></label>

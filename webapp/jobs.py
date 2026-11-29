@@ -14,6 +14,7 @@ from typing import Callable
 import requests
 
 from .assemble import RenderError
+from .automatic_references import generate_references, image_api_key
 from .config import Settings, get_settings
 from .manifest import ManifestError, load_and_normalize
 from .preview import render_preview
@@ -63,8 +64,13 @@ class JobManager:
             raise ManifestError("backend must be 'preview' or 'vast'.")
         return self._create(load_and_normalize(manifest_text), backend)
 
-    def create_renovation(self, brief: str, duration: int, frames: list[str]) -> Job:
-        return self._create(renovation_manifest(brief, duration), "vast", reference_frames(frames))
+    def create_renovation(self, brief: str, duration: int, frames: list[str] | None) -> Job:
+        manifest = renovation_manifest(brief, duration)
+        if frames is None:
+            if not image_api_key():
+                raise ManifestError("Automatic reference images are not configured.")
+            manifest["generate_references"] = True
+        return self._create(manifest, "vast", reference_frames(frames) if frames is not None else None)
 
     def _create(self, manifest: dict, backend: str, frames: list[bytes] | None = None) -> Job:
         if backend == "vast":
@@ -178,6 +184,15 @@ class JobManager:
             try:
                 if job.backend == "preview":
                     render_preview(manifest, out, s, progress, cancel.is_set)
+                elif manifest.get("generate_references"):
+                    frames = generate_references(manifest["brief"]["prompt"],
+                                                 lambda fraction, message: progress(fraction * 0.15, message),
+                                                 cancel.is_set)
+                    save_reference_frames(out.parent, frames)
+                    manifest["reference_count"] = len(frames)
+                    run_vast(manifest, out, s, job.id,
+                             lambda fraction, message: progress(0.15 + 0.85 * fraction, message),
+                             cancel.is_set, lambda m: self._log(job, m))
                 else:
                     run_vast(manifest, out, s, job.id, progress, cancel.is_set, lambda m: self._log(job, m))
                 job.video, job.state, job.progress, job.message = "output.mp4", DONE, 1.0, "Done"
