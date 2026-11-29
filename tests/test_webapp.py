@@ -47,7 +47,61 @@ def test_parse_yaml_and_plain_prompt():
     assert len(load_and_normalize("a kitchen glow-up")["scenes"]) == 6
 
 
-@pytest.mark.parametrize("bad", ["", "{not json", '{"scenes": []}', json.dumps({"scenes": [{"duration_s": 1000}]})])
+KITCHEN_PROMPT = """Vertical 9:16 cinematic before/after kitchen renovation, 36 seconds, fixed locked tripod camera, same angle in every shot, photorealistic, warm natural morning light, no people faces, no text.
+
+Scene 1 (0-6s): Old outdated kitchen: dark worn oak cabinets, cracked beige tile backsplash, yellowed laminate countertop, old white appliances, dim lighting, cluttered.
+Scene 2 (6-12s): Demolition: workers' hands removing cabinet doors and tiles, dust in the air, debris on the floor, bare walls exposed.
+Scene 3 (12-18s): Preparation and painting: smooth patched walls, roller painting walls soft white, drop cloths on the floor, painter's tape.
+Scene 4 (18-24s): Installation: new matte sage-green shaker cabinets being installed, large kitchen island with white quartz top placed in the center.
+Scene 5 (24-30s): Finishing: white zellige tile backsplash, brushed brass handles and faucet, three pendant lights above the island, stainless steel appliances.
+Scene 6 (30-36s): Final reveal: bright modern kitchen, clean and styled, plants and wooden stools at the island, sunlight through the window, slow subtle light shift, satisfying ending.
+"""
+
+
+def test_kitchen_scene_prompt_is_not_parsed_as_yaml():
+    m = load_and_normalize(KITCHEN_PROMPT)
+    assert m["brief"]["aspect"] == "9:16"
+    assert m["brief"]["length_s"] == 36
+    assert len(m["scenes"]) == 6
+    assert [s["duration_s"] for s in m["scenes"]] == [6, 6, 6, 6, 6, 6]
+    assert [s["stage"] for s in m["scenes"]] == ["old", "demolition", "painting", "cabinets", "island", "reveal"]
+    assert "Old outdated kitchen" in m["scenes"][0]["title"]
+    assert "dark worn oak cabinets" in m["scenes"][0]["prompt"]
+    assert "Final reveal" in m["scenes"][5]["title"]
+
+
+def test_freetext_prompts_with_colons_emoji_and_russian():
+    samples = [
+        "time is 12:30: go to the kitchen: make coffee",
+        "A cozy kitchen 🍳 with morning light ☀️",
+        "Старая кухня до ремонта, потом новая светлая кухня",
+        "key: value: still a prompt\nanother: line",
+        "{oops not json",
+        '{"title": "not a manifest"}',
+    ]
+    for text in samples:
+        m = load_and_normalize(text)
+        assert len(m["scenes"]) == 6
+        assert m["brief"]["prompt"] == text.strip()
+
+
+def test_emptyish_prompts_are_rejected():
+    for bad in ("", "   ", "\n\n", "\t  \n ", None):
+        with pytest.raises(ManifestError):
+            load_and_normalize(bad)
+
+
+def test_director_manifest_api_accepts_kitchen_prompt():
+    from webapp.main import app
+
+    r = TestClient(app).post("/api/director-manifest", json={"manifest": KITCHEN_PROMPT})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["shots"]) == 6 and body["brief"]["aspect"] == "9:16"
+    assert body["brief"]["length_s"] == 36
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "\n\n", "\t", json.dumps({"scenes": [{"duration_s": 1000}]})])
 def test_bad_manifests_rejected(bad):
     with pytest.raises(ManifestError):
         load_and_normalize(bad)
@@ -146,8 +200,8 @@ def test_api_preview_job_end_to_end():
     v = c.get(j["video_url"])
     assert v.status_code == 200 and v.headers["content-type"] == "video/mp4" and v.content[4:8] == b"ftyp"
     assert "attachment" in c.get(j["download_url"]).headers["content-disposition"]
-    # bad input and missing backend config are 400s with a readable message
-    assert c.post("/api/jobs", json={"manifest": "{oops", "backend": "preview"}).status_code == 400
+    # empty prompt and missing backend config are 400s with a readable message
+    assert c.post("/api/jobs", json={"manifest": "   ", "backend": "preview"}).status_code == 400
     r = c.post("/api/jobs", json={"manifest": json.dumps(SMALL), "backend": "vast"})
     assert r.status_code == 400 and "VAST_API_KEY" in r.json()["detail"]
     assert c.get("/api/jobs/nope").status_code == 404

@@ -41,34 +41,152 @@ def default_manifest() -> dict[str, Any]:
     return json.loads(DEFAULT_MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
+# A parsed object is a structured manifest only when it has a non-empty scenes list of objects.
+# Anything else (parse errors, scalars, unrelated YAML mappings) is a free-text prompt.
+_SCENE_LINE = re.compile(
+    r"(?im)^Scene\s+(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*(?:s|sec|seconds)?\s*\)\s*:\s*(.*)$"
+)
+_ASPECT_RE = re.compile(r"\b(9:16|16:9|1:1|4:5)\b")
+_DEFAULT_STAGES = ("old", "demolition", "painting", "cabinets", "island", "reveal")
+
+
+def _is_manifest_dict(data: Any) -> bool:
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("scenes"), list)
+        and bool(data["scenes"])
+        and all(isinstance(s, dict) for s in data["scenes"])
+    )
+
+
 def parse_manifest(text: str) -> dict[str, Any]:
-    """Accept JSON or YAML text. A plain sentence is treated as a one-line prompt and expanded."""
+    """Accept a JSON/YAML manifest, or any free-text prompt.
+
+    Structured input is used only when the text is valid JSON, or valid YAML that yields a
+    dict with the expected manifest keys (a non-empty `scenes` list). On any parse error or
+    non-manifest result the whole text is treated as a free-text prompt.
+    """
     text = (text or "").strip()
     if not text:
         raise ManifestError("The manifest / prompt is empty.")
-    data: Any = None
-    if text[0] in "{[":
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError as e:
-            raise ManifestError(f"Invalid JSON: {e.msg} (line {e.lineno}, column {e.colno}).") from e
-    else:
-        try:
-            data = yaml.safe_load(text)
-        except yaml.YAMLError as e:
-            raise ManifestError(f"Invalid YAML: {e}") from e
-    if isinstance(data, str):  # free-text prompt
-        return expand_prompt(data)
-    if not isinstance(data, dict):
-        raise ManifestError("The manifest must be a JSON/YAML object (or a plain-text prompt).")
-    return data
+    try:
+        data = json.loads(text)
+        if _is_manifest_dict(data):
+            return data
+    except json.JSONDecodeError:
+        pass
+    try:
+        data = yaml.safe_load(text)
+        if _is_manifest_dict(data):
+            return data
+        if isinstance(data, str) and data.strip():
+            return expand_prompt(data)
+    except yaml.YAMLError:
+        pass
+    return expand_prompt(text)
+
+
+def _detect_aspect(text: str) -> str | None:
+    m = _ASPECT_RE.search(text)
+    return m.group(1) if m else None
+
+
+def _stage_for(desc: str, index: int, count: int) -> str:
+    if count == len(_DEFAULT_STAGES):
+        return _DEFAULT_STAGES[index]
+    t = desc.lower()
+    rules = (
+        ("demolit", "demolition"),
+        ("debris", "demolition"),
+        ("paint", "painting"),
+        ("cabinet", "cabinets"),
+        ("island", "island"),
+        ("reveal", "reveal"),
+        ("outdated", "old"),
+        ("old kitchen", "old"),
+    )
+    for needle, stage in rules:
+        if needle in t:
+            return stage
+    if index == 0:
+        return "old"
+    if index == count - 1:
+        return "reveal"
+    if index < len(_DEFAULT_STAGES):
+        return _DEFAULT_STAGES[index]
+    return "generic"
+
+
+def _fit_scene_durations(durations: list[float]) -> list[float]:
+    """Keep each duration in [1, 30] and the total in [MIN_TOTAL_S, MAX_TOTAL_S]."""
+    durs = [max(1.0, min(30.0, d)) for d in durations]
+    total = sum(durs)
+    if total > MAX_TOTAL_S:
+        scale = MAX_TOTAL_S / total
+        durs = [max(1.0, min(30.0, d * scale)) for d in durs]
+        # Fix leftover drift so we never exceed the cap after rounding/clamping.
+        overflow = sum(durs) - MAX_TOTAL_S
+        i = max(range(len(durs)), key=lambda j: durs[j])
+        durs[i] = max(1.0, durs[i] - overflow)
+    total = sum(durs)
+    if total < MIN_TOTAL_S:
+        i = max(range(len(durs)), key=lambda j: durs[j])
+        durs[i] = min(30.0, durs[i] + (MIN_TOTAL_S - total))
+    return durs
+
+
+def _manifest_from_scene_lines(prompt: str, matches: list[re.Match[str]]) -> dict[str, Any]:
+    header = prompt[: matches[0].start()].strip()
+    matches = matches[:MAX_SCENES]
+    raw_durs: list[float] = []
+    parsed: list[tuple[str, str]] = []  # title-ish description, full description
+    for m in matches:
+        start, end = float(m.group(2)), float(m.group(3))
+        dur = end - start
+        raw_durs.append(5.0 if dur <= 0 else dur)
+        desc = m.group(4).strip()
+        parsed.append((desc, desc))
+    durs = _fit_scene_durations(raw_durs)
+    count = len(parsed)
+    scenes = []
+    for i, ((desc, _), dur) in enumerate(zip(parsed, durs)):
+        title = desc.split(":")[0].strip() if desc else f"Scene {i + 1}"
+        if not title:
+            title = f"Scene {i + 1}"
+        scene_prompt = " ".join(part for part in (header, desc) if part)
+        scenes.append(
+            {
+                "id": f"s{i + 1:02d}",
+                "stage": _stage_for(desc, i, count),
+                "title": title[:80],
+                "caption": desc[:160],
+                "duration_s": dur,
+                "prompt": scene_prompt or title,
+            }
+        )
+    m = default_manifest()
+    title_src = header.splitlines()[0].strip() if header else prompt
+    m["title"] = title_src[:80]
+    m["brief"]["prompt"] = header or prompt
+    aspect = _detect_aspect(prompt)
+    if aspect:
+        m["brief"]["aspect"] = aspect
+    m["scenes"] = scenes
+    return m
 
 
 def expand_prompt(prompt: str) -> dict[str, Any]:
-    """Turn a one-line prompt into the default kitchen manifest with the prompt as the brief."""
+    """Turn free-text into a manifest. `Scene N (a-bs): ...` lines become scenes when present."""
+    prompt = prompt.strip()
+    matches = list(_SCENE_LINE.finditer(prompt))
+    if matches:
+        return _manifest_from_scene_lines(prompt, matches)
     m = default_manifest()
-    m["brief"]["prompt"] = prompt.strip()
-    m["title"] = prompt.strip()[:80]
+    m["brief"]["prompt"] = prompt
+    m["title"] = prompt[:80]
+    aspect = _detect_aspect(prompt)
+    if aspect:
+        m["brief"]["aspect"] = aspect
     return m
 
 
