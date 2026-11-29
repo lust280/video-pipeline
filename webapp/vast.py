@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from pathlib import Path
 from typing import Callable
@@ -298,6 +300,11 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
     vast: VastClient | None = None
     instance_id: int | None = None
     rented_at, rented_dph = 0.0, 0.0
+    stop_encoding = threading.Event()
+    encoder = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"encode-{job_id}")
+
+    def encoding_cancelled() -> bool:
+        return stop_encoding.is_set() or cancelled()
 
     def cost_note() -> str:
         mins = (time.time() - rented_at) / 60
@@ -411,12 +418,17 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
         W, H = ASPECT_SIZE[brief["aspect"]]
         scenes = manifest["scenes"]
         n = len(scenes)
-        shot_files: list[Path] = []
+        tdur = 0.0 if i2v_wf else (manifest["transition"]["duration_s"] if n > 1 else 0.0)
+        previous_shot: Path | None = None
+        encodes = []
         for i, sc in enumerate(scenes):
             if cancelled():
                 raise RenderError("cancelled")
+            for encode in encodes:
+                if encode.done():
+                    encode.result()
             frames = frames_for(sc["duration_s"], fps, s.max_shot_frames)
-            chained = bool(i2v_wf) and i > 0 and shot_files
+            chained = i2v_wf is not None and previous_shot is not None
             prompt = sc["prompt"] if guides else scene_prompt(brief, sc, chained=bool(i2v_wf), index=i)
             graph = i2v_wf if chained else base_wf
             sets = {
@@ -431,7 +443,7 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             elif chained:
                 progress(0.10 + 0.75 * i / n, f"Extracting last frame for scene {i + 1}/{n}")
                 frame_path = work / f"last_{i:02d}.jpg"
-                extract_last_frame(ffmpeg, shot_files[-1], frame_path, W, H, cancelled)
+                extract_last_frame(ffmpeg, previous_shot, frame_path, W, H, cancelled)
                 uploaded = comfy.upload_image(frame_path, f"vp-{job_id}-s{i:02d}.jpg")
                 set_inputs(wf, {"401.image": uploaded})
                 log(f"scene {sc['id']}: chaining from last frame of scene {i} ({uploaded})")
@@ -443,8 +455,13 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             entry = comfy.wait(pid, s.shot_timeout_s, cancelled,
                                lambda el, lo=lo, hi=hi, i=i: progress(min(hi - 0.01, lo + (hi - lo) * min(el / 300, 0.95)),
                                                                         f"Scene {i + 1}/{n} rendering... {int(el)} s"))
-            shot_files.append(comfy.download_video(entry, work))
-            log(f"scene {sc['id']}: downloaded {shot_files[-1].name}")
+            shot_dir = work / f"shot_{i:02d}"
+            shot_dir.mkdir()
+            previous_shot = comfy.download_video(entry, shot_dir)
+            log(f"scene {sc['id']}: downloaded {previous_shot.name}, queued CPU encoding")
+            length = sc["duration_s"] + (tdur if i < n - 1 else 0.0)
+            encodes.append(encoder.submit(normalise_clip, ffmpeg, previous_shot, work / f"norm_{i:02d}.mp4",
+                                          W, H, fps, length, s.preview_preset, encoding_cancelled))
 
         # ---- 3. we have the clips: stop paying before the (CPU) assembly
         if vast and instance_id and not s.vast_keep_instance:
@@ -457,12 +474,11 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             log(f"Keeping Vast instance {instance_id} running{rate} for the next job. "
                 "POST /api/vast/cleanup to destroy it.")
 
-        tdur = 0.0 if i2v_wf else (manifest["transition"]["duration_s"] if n > 1 else 0.0)
         norm: list[Path] = []
-        for i, f in enumerate(shot_files):
-            progress(0.88 + 0.07 * i / n, f"Encoding scene {i + 1}/{n}")
-            length = scenes[i]["duration_s"] + (tdur if i < n - 1 else 0.0)
-            norm.append(normalise_clip(ffmpeg, f, work / f"norm_{i:02d}.mp4", W, H, fps, length, s.preview_preset, cancelled))
+        for i, encode in enumerate(encodes):
+            if not encode.done():
+                progress(0.88 + 0.07 * i / n, f"Finishing CPU encoding for scene {i + 1}/{n}")
+            norm.append(encode.result())
         progress(0.96, "Joining scenes")
         if tdur == 0:
             join_cut_clips(ffmpeg, norm, out_path, work, cancelled)
@@ -482,6 +498,8 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
                 log(f"Destroyed Vast instance {instance_id}. {cost_note()}")
             except Exception as e:  # pragma: no cover - best effort, tell the user
                 log(f"WARNING: could not destroy Vast instance {instance_id}: {e}. Destroy it in the Vast console!")
+        stop_encoding.set()
+        encoder.shutdown(wait=True, cancel_futures=True)
         cleanup(work)
 
 

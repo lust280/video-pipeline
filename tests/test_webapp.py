@@ -268,6 +268,25 @@ def test_vast_pipeline_against_fake_comfyui(monkeypatch, tmp_path):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setenv("COMFYUI_URL", f"http://127.0.0.1:{srv.server_port}")
     monkeypatch.setenv("PREVIEW_X264_PRESET", "ultrafast")
+    first_encode_started = threading.Event()
+    second_scene_started = threading.Event()
+    original_normalise = vast.normalise_clip
+    original_wait = vast.ComfyClient.wait
+
+    def normalise_while_rendering(ffmpeg, src, dst, *args):
+        if dst.name == "norm_00.mp4":
+            first_encode_started.set()
+            assert second_scene_started.wait(10), "CPU encoding blocked the next GPU scene"
+        return original_normalise(ffmpeg, src, dst, *args)
+
+    def wait_for_scene(client, prompt_id, *args):
+        if prompt_id == "p2":
+            assert first_encode_started.wait(10), "CPU encoding did not start during GPU rendering"
+            second_scene_started.set()
+        return original_wait(client, prompt_id, *args)
+
+    monkeypatch.setattr(vast, "normalise_clip", normalise_while_rendering)
+    monkeypatch.setattr(vast.ComfyClient, "wait", wait_for_scene)
     s = get_settings()
     m = normalize(SMALL)
     msgs = []
