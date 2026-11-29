@@ -32,6 +32,7 @@ from .manifest import ASPECT_SIZE
 from .preview import find_ffmpeg
 from .renovation import condition_workflow
 from .storyboard import render_storyboard
+from .soundtrack import add_soundtrack
 
 ProgressFn = Callable[[float, str], None]
 CancelFn = Callable[[], bool]
@@ -424,6 +425,14 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             frames = frames_for(sc["duration_s"], fps, s.max_shot_frames)
             chained = not guides and bool(i2v_wf) and i > 0 and sc["continue_previous"]
             prompt = scene_prompt(brief, sc, chained=chained, index=i)
+            if automatic:
+                action = sc.get("action") or sc["prompt"]
+                prompt = (f"{action} Show the action visibly from start to finish in one continuous shot. "
+                          "Maintain the framing and subject identity of the reference images. "
+                          "Move objects by physical contact. Avoid objects appearing, disappearing or morphing.")
+                if sc.get("after"):
+                    prompt += f" The final visible state is: {sc['after']}"
+                prompt += f" {brief['style']} {brief['prompt']}"
             graph = i2v_wf if chained else base_wf
             sets = {
                 "900.string_a": prompt, "356.width": bw, "356.height": bh, "356.length": frames,
@@ -474,7 +483,11 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             norm.append(normalise_clip(ffmpeg, f, work / f"norm_{i:02d}.mp4", W, H, fps, length, s.preview_preset, cancelled))
         progress(0.96, "Joining scenes")
         if tdur == 0:
-            join_cut_clips(ffmpeg, norm, out_path, work, cancelled)
+            joined = work / "joined.mp4" if automatic else out_path
+            join_cut_clips(ffmpeg, norm, joined, work, cancelled)
+            if automatic:
+                progress(0.98, "Adding continuous soundtrack")
+                add_soundtrack(ffmpeg, joined, out_path, sum(sc["duration_s"] for sc in scenes), cancelled)
         else:
             join_clips(ffmpeg, norm, [sc["duration_s"] for sc in scenes], manifest["transition"]["type"], tdur,
                        W, H, fps, out_path, work, s.preview_preset, cancelled)

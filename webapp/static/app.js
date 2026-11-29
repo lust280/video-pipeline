@@ -16,10 +16,6 @@
   const useReferences = $("use-references");
   const referenceFields = $("reference-fields");
   const frameInputs = [...referenceFields.querySelectorAll('input[type="file"]')];
-  const review = $("plan-review");
-  const sceneList = $("plan-scenes");
-  let plan;
-  let planning = false;
   let backends;
   let busy = false;
   let jobId = null;
@@ -47,7 +43,7 @@
     const backend = form.elements.backend.value;
     const vast = backends?.vast;
     const supportsReferences = backend === "vast";
-    useReferences.disabled = planning || busy || !supportsReferences;
+    useReferences.disabled = busy || !supportsReferences;
     referenceFields.hidden = !supportsReferences || !useReferences.checked;
     for (const input of frameInputs) {
       input.required = !referenceFields.hidden;
@@ -58,10 +54,8 @@
       : vast?.available === false
         ? `GPU unavailable: ${vast.reason || "Choose Preview to continue."}`
         : "GPU time may be billed by Vast.ai.";
-    review.hidden = backend === "vast" || !plan;
-    review.disabled = busy || backend === "vast";
-    generate.textContent = planning ? "Planning…" : backend === "vast" || plan ? "Generate video" : "Plan video";
-    generate.disabled = planning || busy || backends?.[backend]?.available === false;
+    generate.textContent = "Generate video";
+    generate.disabled = busy || backends?.[backend]?.available === false;
   }
 
   function setBusy(value) {
@@ -160,44 +154,6 @@
 
   useReferences.addEventListener("change", updateMode);
 
-  function clearPlan() {
-    plan = null;
-    updateMode();
-  }
-
-  prompt.addEventListener("input", clearPlan);
-  $("replan").addEventListener("click", clearPlan);
-
-  function showPlan(result) {
-    plan = result.plan;
-    const { length_s, aspect } = plan.brief;
-    const source = result.method === "model" ? "" : result.method === "supplied"
-      ? " Using your supplied scene plan." : " Drafted locally. Review the prompts before rendering.";
-    $("plan-summary").textContent = `${length_s} seconds · ${aspect} · ${plan.scenes.length} scenes.${source}`;
-    sceneList.replaceChildren(...plan.scenes.map((scene, index) => {
-      const section = document.createElement("div");
-      const label = document.createElement("label");
-      label.textContent = `${index + 1}. ${scene.title} · ${scene.duration_s}s`;
-      const edit = document.createElement("textarea");
-      edit.rows = 3;
-      edit.required = true;
-      edit.value = scene.prompt;
-      edit.addEventListener("input", () => { scene.prompt = edit.value; });
-      label.append(edit);
-      section.append(label);
-      if (index > 0) {
-        const continuity = document.createElement("label");
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.checked = scene.continue_previous;
-        checkbox.addEventListener("change", () => { scene.continue_previous = checkbox.checked; });
-        continuity.append(checkbox, " Continue from the previous frame");
-        section.append(continuity);
-      }
-      return section;
-    }));
-  }
-
   function encodeFrame(file) {
     if (!file || file.size > 1_000_000) {
       throw new Error("Choose seven reference images up to 1 MB each.");
@@ -222,21 +178,6 @@
     const backend = form.elements.backend.value;
     const guided = backend === "vast" && useReferences.checked;
     showError("");
-    if (backend === "preview" && !plan) {
-      planning = true;
-      prompt.disabled = true;
-      updateMode();
-      try {
-        showPlan(await post("/api/video-plan", { manifest }));
-      } catch (err) {
-        showError(err.message);
-      } finally {
-        planning = false;
-        prompt.disabled = false;
-        updateMode();
-      }
-      return;
-    }
     player.hidden = true;
     player.removeAttribute("src");
     player.load();
@@ -251,10 +192,8 @@
         status.textContent = "Preparing reference frames…";
         const frames = await Promise.all(frameInputs.map((input) => encodeFrame(input.files[0])));
         job = await post("/api/renovation-jobs", { brief: manifest, duration: Number($("duration").value), frames });
-      } else if (backend === "vast") {
-        job = await post("/api/jobs", { manifest, backend, automatic: true });
       } else {
-        job = await post("/api/jobs", { manifest: JSON.stringify(plan), backend });
+        job = await post("/api/jobs", { manifest, backend, automatic: backend === "vast" });
       }
       jobId = job.id;
       cancel.hidden = false;

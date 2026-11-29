@@ -132,7 +132,3 @@ a.history-entry:hover .job-title { text-decoration: underline; }
 .reference-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
 .reference-grid label, #reference-fields > label { display: block; font-size: .85rem; }
 .reference-grid input { display: block; max-width: 100%; margin-top: .3rem; }
-
-#plan-review { margin-top: 1rem; border: 1px solid var(--border); border-radius: .65rem; min-width: 0; }
-#plan-scenes > div { margin: .8rem 0; }
-#plan-scenes textarea { margin: .3rem 0; }

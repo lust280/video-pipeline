@@ -154,7 +154,9 @@ def _manifest_from_scene_lines(prompt: str, matches: list[re.Match[str]]) -> dic
         title = desc.split(":")[0].strip() if desc else f"Scene {i + 1}"
         if not title:
             title = f"Scene {i + 1}"
-        scene_prompt = " ".join(part for part in (header, desc) if part)
+        states = re.fullmatch(r"Before:\s*(.+?)\s*\|\s*Action:\s*(.+?)\s*\|\s*After:\s*(.+)", desc, re.I)
+        before, action, after = states.groups() if states else ("", desc, "")
+        scene_prompt = " ".join(part for part in (header, action) if part)
         scenes.append(
             {
                 "id": f"s{i + 1:02d}",
@@ -163,6 +165,7 @@ def _manifest_from_scene_lines(prompt: str, matches: list[re.Match[str]]) -> dic
                 "caption": desc[:160],
                 "duration_s": dur,
                 "prompt": scene_prompt or title,
+                "action": action, "before": before, "after": after,
             }
         )
     title_src = header.splitlines()[0].strip() if header else prompt
@@ -244,7 +247,9 @@ def normalize(data: dict[str, Any]) -> dict[str, Any]:
         prompt = str(s.get("prompt") or caption or title).strip()
         out_scenes.append(
             {"id": sid, "stage": stage, "title": title, "caption": caption, "duration_s": dur,
-             "prompt": prompt, "continue_previous": s.get("continue_previous") is not False}
+             "prompt": prompt, "continue_previous": s.get("continue_previous") is not False,
+             "action": str(s.get("action") or ""), "before": str(s.get("before") or ""),
+             "after": str(s.get("after") or "")}
         )
 
     tr = m.get("transition") or {}

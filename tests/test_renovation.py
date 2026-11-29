@@ -122,3 +122,30 @@ def test_optional_model_planner_preserves_original_brief_and_new_location(monkey
     assert plan["brief"]["prompt"].startswith("Лиса")
     assert plan["scenes"][1]["continue_previous"] is False
     assert plan["scenes"][1]["prompt"] == "A girl opens a door"
+
+
+def test_timed_scene_keeps_separate_before_action_after():
+    from webapp.manifest import load_and_normalize
+
+    plan = load_and_normalize("Same kitchen, 9:16.\n"
+                              "Scene 1 (0-6s): Before: bare island base | Action: lower the slab | After: slab fitted")
+    scene = plan["scenes"][0]
+    assert (scene["before"], scene["action"], scene["after"]) == ("bare island base", "lower the slab", "slab fitted")
+    assert scene["prompt"].endswith("lower the slab")
+
+
+def test_soundtrack_replaces_audio_and_keeps_video_duration(tmp_path):
+    from webapp.soundtrack import add_soundtrack
+
+    ffmpeg = find_ffmpeg(get_settings())
+    src, out = tmp_path / "silent.mp4", tmp_path / "finished.mp4"
+    run(ffmpeg_cmd(ffmpeg, "-f", "lavfi", "-i", "color=s=64x96:r=24:d=3",
+                   "-c:v", "libx264", str(src)))
+    add_soundtrack(ffmpeg, src, out, 3)
+    probe = subprocess.run([ffmpeg, "-hide_banner", "-i", str(out)], capture_output=True, text=True)
+    assert "Duration: 00:00:03.00" in probe.stderr
+    assert "Video: h264" in probe.stderr and "Audio: aac" in probe.stderr
+    decoded = subprocess.run([ffmpeg, "-v", "error", "-i", str(out), "-vn",
+                              "-ac", "1", "-ar", "22050", "-f", "s16le", "pipe:1"],
+                             check=True, capture_output=True).stdout
+    assert all(any(decoded[offset:offset + 22050]) for offset in (0, 22050, 44100, 66150, 88200))
