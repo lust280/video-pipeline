@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import requests
+
 from .assemble import RenderError
 from .config import Settings, get_settings
 from .manifest import ManifestError, load_and_normalize
@@ -92,6 +94,19 @@ class JobManager:
                 return None
         return None
 
+    def add_lost(self, job_id: str, message: str) -> None:
+        """Register a job that died with the previous server process, so the UI shows why instead of hanging."""
+        if not job_id.isalnum():
+            return
+        with self._lock:
+            if job_id in self._jobs:
+                return
+            job = Job(id=job_id, backend="vast", title="(interrupted job)", state=ERROR, message="Interrupted",
+                      error=message, started=time.time(), finished=time.time())
+            job.log.append(f"{time.strftime('%H:%M:%S')} {message}")
+            self._jobs[job_id] = job
+            self._cancel[job_id] = threading.Event()
+
     def cancel(self, job_id: str) -> bool:
         ev = self._cancel.get(job_id)
         job = self._jobs.get(job_id)
@@ -146,6 +161,8 @@ class JobManager:
             job.state, job.started, job.message = RUNNING, time.time(), "Starting"
             self._save(job)
             out = self.job_dir(job.id) / "output.mp4"
+            stop_ping = threading.Event()
+            threading.Thread(target=self._keepalive, args=(s, stop_ping, job), name=f"ping-{job.id}", daemon=True).start()
             try:
                 if job.backend == "preview":
                     render_preview(manifest, out, s, progress, cancel.is_set)
@@ -164,8 +181,22 @@ class JobManager:
                 job.state, job.error, job.message = ERROR, f"Unexpected error: {e}", "Failed"
                 self._log(job, traceback.format_exc()[-1500:])
             finally:
+                stop_ping.set()
                 job.finished = time.time()
                 self._save(job)
+
+    def _keepalive(self, s: Settings, stop: threading.Event, job: Job) -> None:
+        """Render's free plan spins the service down after ~15 min without inbound HTTP traffic, which kills the job
+        thread (and its in-memory state) if the browser tab sleeps. While a job runs, request our own public URL
+        every few minutes so the platform sees traffic. No-op when KEEPALIVE_URL / RENDER_EXTERNAL_URL is unset."""
+        url = s.keepalive_url
+        if not url or s.keepalive_interval_s <= 0:
+            return
+        while not stop.wait(s.keepalive_interval_s):
+            try:
+                requests.get(url.rstrip("/") + "/healthz", timeout=20, headers={"User-Agent": "video-pipeline-keepalive"})
+            except requests.RequestException as e:
+                self._log(job, f"keep-alive ping failed: {e}")
 
     def _prune(self) -> None:
         s = self._settings_fn()

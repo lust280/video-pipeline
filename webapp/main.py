@@ -60,6 +60,10 @@ def _destroy_orphans(reason: str) -> list[int]:
         if label.startswith("video-pipeline-") and label not in active:
             c.destroy(int(inst["id"]))
             gone.append(int(inst["id"]))
+            jobs.add_lost(label.removeprefix("video-pipeline-"),
+                          f"The web server restarted while this GPU job was running (Render free plan sleep/redeploy), "
+                          f"so the job was lost. Its Vast instance {inst['id']} was destroyed to stop billing. "
+                          f"Start the job again.")
             log.warning("destroyed orphan Vast instance %s (%s, %s)", inst["id"], label, reason)
     return gone
 

@@ -238,3 +238,40 @@ def test_work_max_height_still_outputs_target_resolution(tmp_path, monkeypatch):
     r = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(out)], capture_output=True, text=True)
     assert "1080x1920" in r.stderr
     assert abs(duration(out) - 4.0) < 0.2
+
+
+def test_keepalive_pings_while_a_job_runs(monkeypatch, tmp_path):
+    from webapp.jobs import Job, JobManager
+
+    hits = []
+
+    class Ping(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+
+    srv = HTTPServer(("127.0.0.1", 0), Ping)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("KEEPALIVE_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("KEEPALIVE_INTERVAL_S", "1")
+    s = get_settings()
+    stop = threading.Event()
+    jm = JobManager()
+    t = threading.Thread(target=jm._keepalive, args=(s, stop, Job(id="k1", backend="vast", title="t")))
+    t.start()
+    time.sleep(2.5)
+    stop.set()
+    t.join(3)
+    srv.shutdown()
+    assert len(hits) >= 2 and hits[0] == "/healthz"
+
+
+def test_lost_job_is_reported_instead_of_404():
+    from webapp.main import app, jobs
+
+    jobs.add_lost("lost123", "The web server restarted while this GPU job was running")
+    j = TestClient(app).get("/api/jobs/lost123").json()
+    assert j["state"] == "error" and "restarted" in j["error"]
