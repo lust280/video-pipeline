@@ -47,6 +47,12 @@ class SharedJobs:
                 (job_id,),
             ).fetchone()
 
+    def list(self):
+        with self._connect() as db:
+            return db.execute(
+                "SELECT id, state, status, cancel_requested, video_key FROM video_studio_jobs ORDER BY created_at DESC"
+            ).fetchall()
+
     def cancel(self, job_id: str) -> bool:
         with self._connect() as db:
             return db.execute("""

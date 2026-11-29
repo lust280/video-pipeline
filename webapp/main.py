@@ -11,13 +11,13 @@ import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import WEBAPP_DIR, get_settings
-from .jobs import JobManager
+from .shared_manager import SharedJobManager, create_job_manager
 from .manifest import ManifestError, default_manifest, load_and_normalize, to_director_manifest
 from .planner import plan_video
 from .vast import VastClient, VastError, check_config
@@ -25,7 +25,7 @@ from .vast import VastClient, VastError, check_config
 log = logging.getLogger("video-pipeline")
 
 app = FastAPI(title="video-pipeline", version=__version__)
-jobs = JobManager()
+jobs = create_job_manager()
 STATIC = WEBAPP_DIR / "static"
 
 
@@ -93,8 +93,17 @@ def _destroy_orphans(reason: str, *, force: bool = False) -> list[int]:
     return gone
 
 
+@app.on_event("shutdown")
+def stop_shared_worker():
+    if isinstance(jobs, SharedJobManager):
+        jobs.stop()
+
+
 @app.on_event("startup")
 def _startup_cleanup() -> None:
+    if isinstance(jobs, SharedJobManager):
+        jobs.start()
+        return
     # A restart/redeploy kills running jobs, so any video-pipeline-* instance now is an orphan that costs money.
     def run():
         try:
@@ -230,6 +239,11 @@ def api_cancel(job_id: str):
 
 @app.get("/api/jobs/{job_id}/video")
 def api_video(job_id: str, download: int = 0):
+    if job_id.isalnum() and isinstance(jobs, SharedJobManager):
+        url = jobs.video_url(job_id, bool(download))
+        if not url:
+            raise HTTPException(404, "No video for this job (yet)")
+        return RedirectResponse(url, headers={"Cache-Control": "private, no-store"})
     p = jobs.video_path(job_id) if job_id.isalnum() else None
     if not p:
         raise HTTPException(404, "No video for this job (yet)")
