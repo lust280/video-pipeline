@@ -70,3 +70,55 @@ def test_concat_writes_full_length_mp4(tmp_path):
     probe = subprocess.run([ffmpeg, "-hide_banner", "-i", str(mp4)],
                            capture_output=True, text=True)
     assert "Duration: 00:00:36." in probe.stderr
+
+
+@pytest.mark.parametrize("brief, expected", [
+    ("36 секунд, ремонт кухни. Рабочие устанавливают остров.", "Рабочие"),
+    ("40 seconds, a perfume ad. Then show the glass bottle rotating.", "glass bottle"),
+    ("45 seconds, a girl finds a fox. Then they walk through a forest.", "fox"),
+])
+def test_universal_plan_keeps_requested_subject_and_duration(monkeypatch, brief, expected):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    response = TestClient(app).post("/api/video-plan", json={"manifest": brief})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["method"] == "local"
+    plan = result["plan"]
+    assert plan["brief"]["length_s"] == int(brief[:2])
+    assert all(scene["stage"] == "generic" for scene in plan["scenes"])
+    assert any(expected in scene["prompt"] for scene in plan["scenes"])
+
+
+def test_explicit_russian_scene_lines_keep_their_timing(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    response = TestClient(app).post("/api/video-plan", json={
+        "manifest": "16:9\nСцена 1 (0–6 с): Лиса идёт по лесу.\nСцена 2 (6–12 с): Лиса садится."
+    })
+    result = response.json()
+    assert result["method"] == "supplied"
+    assert result["plan"]["brief"]["length_s"] == 12
+    assert result["plan"]["brief"]["aspect"] == "16:9"
+
+
+def test_optional_model_planner_preserves_original_brief_and_new_location(monkeypatch):
+    import json
+    from webapp import planner
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            content = {"title": "Fox story", "brief": {"aspect": "9:16"}, "scenes": [
+                {"title": "Forest", "prompt": "A fox crosses a forest", "duration_s": 6},
+                {"title": "Town", "prompt": "A girl opens a door", "duration_s": 6, "continue_previous": False},
+            ]}
+            return {"choices": [{"message": {"content": json.dumps(content)}}]}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    monkeypatch.setattr(planner.requests, "post", lambda *args, **kwargs: Response())
+    plan, method = planner.plan_video("Лиса в лесу, затем девочка в городе, 12 секунд.")
+    assert method == "model"
+    assert plan["brief"]["prompt"].startswith("Лиса")
+    assert plan["scenes"][1]["continue_previous"] is False
+    assert plan["scenes"][1]["prompt"] == "A girl opens a door"

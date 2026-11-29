@@ -19,6 +19,7 @@ from . import __version__
 from .config import WEBAPP_DIR, get_settings
 from .jobs import JobManager
 from .manifest import ManifestError, default_manifest, load_and_normalize, to_director_manifest
+from .planner import plan_video
 from .vast import VastClient, VastError, check_config
 
 log = logging.getLogger("video-pipeline")
@@ -179,6 +180,14 @@ def api_default_manifest():
 def api_validate(req: ManifestRequest):
     m = load_and_normalize(req.manifest)
     return {"ok": True, "total_s": m["brief"]["length_s"], "scenes": len(m["scenes"]), "manifest": m}
+
+
+@app.post("/api/video-plan")
+def api_video_plan(req: ManifestRequest):
+    if len(req.manifest) > 12000:
+        raise HTTPException(400, "Keep the video brief under 12,000 characters.")
+    plan, method = plan_video(req.manifest)
+    return {"plan": plan, "method": method}
 
 
 @app.post("/api/director-manifest")

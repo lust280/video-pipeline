@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Video Studio</title>
-  <link rel="stylesheet" href="/static/style.css?v=renovation">
-  <script src="/static/app.js?v=renovation" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=video-plan">
+  <script src="/static/app.js?v=video-plan" defer></script>
 </head>
 <body>
   <header class="site-header"><span class="brand-icon" aria-hidden="true">▶</span> Video Studio</header>
@@ -13,7 +13,7 @@
     <h1>Create a video</h1>
     <form id="composer" class="composer">
       <label for="prompt">Prompt</label>
-      <textarea id="prompt" rows="4" required placeholder="An outdated kitchen transforms into a bright, modern space. Use a locked camera and warm morning light."></textarea>
+      <textarea id="prompt" rows="4" required placeholder="Describe the subject, setting, duration, and what must happen on screen."></textarea>
       <fieldset id="renovation" class="renovation">
         <legend>Renovation continuity</legend>
         <label><input id="use-references" type="checkbox"> Guide scenes with reference frames</label>
@@ -31,6 +31,12 @@
           <label>7. Finished kitchen<input type="file" accept="image/jpeg,image/png,image/webp"></label>
           </div>
         </div>
+      </fieldset>
+      <fieldset id="plan-review" hidden>
+        <legend>Review your scene plan</legend>
+        <p id="plan-summary" class="muted"></p>
+        <div id="plan-scenes"></div>
+        <button id="replan" type="button">Create a new plan</button>
       </fieldset>
       <div class="actions">
         <fieldset class="modes">

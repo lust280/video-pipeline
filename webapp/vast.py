@@ -416,8 +416,8 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             if cancelled():
                 raise RenderError("cancelled")
             frames = frames_for(sc["duration_s"], fps, s.max_shot_frames)
-            chained = bool(i2v_wf) and i > 0 and shot_files
-            prompt = sc["prompt"] if guides else scene_prompt(brief, sc, chained=bool(i2v_wf), index=i)
+            chained = bool(i2v_wf) and i > 0 and sc["continue_previous"]
+            prompt = scene_prompt(brief, sc, chained=chained, index=i)
             graph = i2v_wf if chained else base_wf
             sets = {
                 "900.string_a": prompt, "356.width": bw, "356.height": bh, "356.length": frames,

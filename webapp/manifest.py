@@ -44,7 +44,7 @@ def default_manifest() -> dict[str, Any]:
 # A parsed object is a structured manifest only when it has a non-empty scenes list of objects.
 # Anything else (parse errors, scalars, unrelated YAML mappings) is a free-text prompt.
 _SCENE_LINE = re.compile(
-    r"(?im)^Scene\s+(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*(?:s|sec|seconds)?\s*\)\s*:\s*(.*)$"
+    r"(?im)^(?:Scene|Сцена)\s+(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*(?:s|sec|seconds|с|сек\.?)?\s*\)\s*:\s*(.*)$"
 )
 _ASPECT_RE = re.compile(r"\b(9:16|16:9|1:1|4:5)\b")
 _DEFAULT_STAGES = ("old", "demolition", "painting", "cabinets", "island", "reveal")
@@ -59,13 +59,14 @@ def _is_manifest_dict(data: Any) -> bool:
     )
 
 
-def parse_manifest(text: str) -> dict[str, Any]:
+def parse_manifest(text: str, *, free_text=None) -> dict[str, Any]:
     """Accept a JSON/YAML manifest, or any free-text prompt.
 
     Structured input is used only when the text is valid JSON, or valid YAML that yields a
     dict with the expected manifest keys (a non-empty `scenes` list). On any parse error or
     non-manifest result the whole text is treated as a free-text prompt.
     """
+    free_text = free_text or expand_prompt
     text = (text or "").strip()
     if not text:
         raise ManifestError("The manifest / prompt is empty.")
@@ -80,10 +81,10 @@ def parse_manifest(text: str) -> dict[str, Any]:
         if _is_manifest_dict(data):
             return data
         if isinstance(data, str) and data.strip():
-            return expand_prompt(data)
+            return free_text(data)
     except yaml.YAMLError:
         pass
-    return expand_prompt(text)
+    return free_text(text)
 
 
 def _detect_aspect(text: str) -> str | None:
@@ -164,30 +165,41 @@ def _manifest_from_scene_lines(prompt: str, matches: list[re.Match[str]]) -> dic
                 "prompt": scene_prompt or title,
             }
         )
-    m = default_manifest()
     title_src = header.splitlines()[0].strip() if header else prompt
-    m["title"] = title_src[:80]
-    m["brief"]["prompt"] = header or prompt
-    aspect = _detect_aspect(prompt)
-    if aspect:
-        m["brief"]["aspect"] = aspect
-    m["scenes"] = scenes
-    return m
+    return {
+        "title": title_src[:80],
+        "brief": {"prompt": header or prompt, "aspect": _detect_aspect(prompt) or "9:16"},
+        "transition": {"duration_s": 0},
+        "scenes": scenes,
+    }
 
 
 def expand_prompt(prompt: str) -> dict[str, Any]:
-    """Turn free-text into a manifest. `Scene N (a-bs): ...` lines become scenes when present."""
+    """Build an editable, topic-independent shot plan without a language-model service."""
     prompt = prompt.strip()
     matches = list(_SCENE_LINE.finditer(prompt))
     if matches:
         return _manifest_from_scene_lines(prompt, matches)
-    m = default_manifest()
-    m["brief"]["prompt"] = prompt
-    m["title"] = prompt[:80]
-    aspect = _detect_aspect(prompt)
-    if aspect:
-        m["brief"]["aspect"] = aspect
-    return m
+    duration_match = re.search(r"(?<![\d.])(\d{1,2})(?:[- ]+)?(?:seconds?|secs?|s\b|секунд[уы]?|сек\.?\b)", prompt, re.I)
+    duration = int(duration_match.group(1)) if duration_match else 36
+    duration = max(MIN_TOTAL_S, min(MAX_TOTAL_S, duration))
+    beats = [part.strip() for part in re.split(r"(?<=[.!?])\s+|[;\n]+|,\s+(?=then\b|затем\b|потом\b)", prompt, flags=re.I)
+             if part.strip()]
+    count = min(6, duration) if duration <= 60 else (duration + 9) // 10
+    directions = ("Establish the subject and setting.", "Begin the requested action.",
+                  "Show the action unfolding.", "Show the key action clearly.",
+                  "Complete the action.", "Hold on the requested outcome.")
+    lengths = [duration // count + (i < duration % count) for i in range(count)]
+    scenes = []
+    for i, length in enumerate(lengths):
+        first = i * len(beats) // len(lengths)
+        end = max(first + 1, (i + 1) * len(beats) // len(lengths))
+        action = " ".join(beats[first:end])
+        direction = directions[min(5, i * 6 // len(lengths))]
+        scenes.append({"title": f"Scene {i + 1}", "duration_s": length,
+                       "caption": action[:160], "prompt": f"{direction} {action}" + (f" Overall brief: {prompt}" if action != prompt else "")})
+    return {"title": prompt[:80], "brief": {"prompt": prompt, "aspect": _detect_aspect(prompt) or "9:16"},
+            "transition": {"duration_s": 0}, "scenes": scenes}
 
 
 def _num(v: Any, name: str, lo: float, hi: float) -> float:
@@ -231,7 +243,8 @@ def normalize(data: dict[str, Any]) -> dict[str, Any]:
         caption = str(s.get("caption") or "").strip()[:160]
         prompt = str(s.get("prompt") or caption or title).strip()
         out_scenes.append(
-            {"id": sid, "stage": stage, "title": title, "caption": caption, "duration_s": dur, "prompt": prompt}
+            {"id": sid, "stage": stage, "title": title, "caption": caption, "duration_s": dur,
+             "prompt": prompt, "continue_previous": s.get("continue_previous") is not False}
         )
 
     tr = m.get("transition") or {}
@@ -322,9 +335,9 @@ def to_director_manifest(m: dict[str, Any]) -> dict[str, Any]:
             {
                 "id": s["id"], "beat": f"{i + 1} {s['title']}", "start_s": round(t, 3),
                 "duration_s": s["duration_s"], "type": "establishing" if i == 0 else "action",
-                "framing": "wide", "camera": "static locked-off", "cast": [], "location": "kitchen",
+                "framing": "wide", "camera": "as directed by the scene prompt", "cast": [], "location": "",
                 "narration": None, "sfx": None, "chain_from": None,
-                "transition_in": "cut" if i == 0 else "xfade",
+                "transition_in": "cut" if i == 0 or not m["transition"]["duration_s"] else "xfade",
             }
         )
         shot["still"].update({"prompt": f"{d['brief']['style']}. {s['prompt']}", "status": "pending", "seed": None})

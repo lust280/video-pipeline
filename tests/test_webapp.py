@@ -279,13 +279,13 @@ def test_vast_pipeline_against_fake_comfyui(monkeypatch, tmp_path):
     assert first["356"]["inputs"]["length"] == 49 and first["366"]["inputs"]["frames_number"] == 49
     assert first["356"]["inputs"]["width"] == 544
     assert first["900"]["inputs"]["string_a"].endswith(m["scenes"][0]["prompt"])
-    assert "The exact same kitchen" in first["900"]["inputs"]["string_a"]
-    assert "camera movement" in first["373"]["inputs"]["text"]
+    assert "Continue from the supplied frame" not in first["900"]["inputs"]["string_a"]
+    assert "visible filming equipment" in first["373"]["inputs"]["text"]
     assert "401" not in first  # scene 1 is text-to-video
     assert second["401"]["class_type"] == "LoadImage"
     assert second["401"]["inputs"]["image"] == "start.jpg"
     assert second["377"]["inputs"]["video_latent"][0] == "357"
-    assert "Continue from the start frame" in second["900"]["inputs"]["string_a"]
+    assert "Continue from the supplied frame" in second["900"]["inputs"]["string_a"]
 
 
 def test_director_manifest_validates_with_upstream_tool(tmp_path):
@@ -513,7 +513,7 @@ def test_i2v_workflow_uses_same_gguf_models_as_t2v():
     assert i2v["357"]["class_type"] == "LTXVImgToVideoInplace"
     assert i2v["377"]["inputs"]["video_latent"][0] == "357"
     assert i2v["340"]["inputs"]["video_latent"][0] == "349"
-    assert "people" in NEGATIVE_PROMPT and "camera pan" in NEGATIVE_PROMPT
+    assert "people" not in NEGATIVE_PROMPT and "visible filming equipment" in NEGATIVE_PROMPT
     for nid, node in i2v.items():
         for val in node["inputs"].values():
             if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):

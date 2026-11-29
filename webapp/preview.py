@@ -210,7 +210,8 @@ def make_card(scene: dict, index: int, total: int, size: tuple[int, int], title:
         box = (pad, S(210), W - pad, S(210) + int((W - 2 * pad) * 0.92))
     else:
         box = (pad + W // 2, S(150), W - pad, H - S(150))
-    draw_kitchen(d, box, scene["stage"])
+    if scene["stage"] != "generic":
+        draw_kitchen(d, box, scene["stage"])
     ill_bottom = box[3]
 
     # title + caption
