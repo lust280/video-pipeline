@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Video Studio</title>
-  <link rel="stylesheet" href="/static/style.css?v=studio">
-  <script src="/static/app.js?v=studio" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=renovation">
+  <script src="/static/app.js?v=renovation" defer></script>
 </head>
 <body>
   <header class="site-header"><span class="brand-icon" aria-hidden="true">▶</span> Video Studio</header>
@@ -14,6 +14,24 @@
     <form id="composer" class="composer">
       <label for="prompt">Prompt</label>
       <textarea id="prompt" rows="4" required placeholder="An outdated kitchen transforms into a bright, modern space. Use a locked camera and warm morning light."></textarea>
+      <fieldset id="renovation" class="renovation">
+        <legend>Renovation continuity</legend>
+        <label><input id="use-references" type="checkbox"> Guide scenes with reference frames</label>
+        <div id="reference-fields" hidden>
+          <p class="muted">Use seven views of the same room from the same camera position. Each image ends one scene and starts the next. Use portrait JPEG, PNG or WebP files up to 1 MB each.</p>
+          <label for="duration">Video length</label>
+          <select id="duration"><option value="36">36 seconds</option><option value="40">40 seconds</option><option value="45">45 seconds</option></select>
+          <div class="reference-grid">
+          <label>1. Original kitchen<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <label>2. Ready for demolition<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <label>3. Stripped kitchen<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <label>4. Prepared room<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <label>5. Cabinets installed<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <label>6. Island installed<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <label>7. Finished kitchen<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          </div>
+        </div>
+      </fieldset>
       <div class="actions">
         <fieldset class="modes">
           <legend class="sr-only">Render mode</legend>

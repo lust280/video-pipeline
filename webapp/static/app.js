@@ -13,6 +13,9 @@
   const download = $("download");
   const error = $("form-error");
   const hint = $("backend-hint");
+  const useReferences = $("use-references");
+  const referenceFields = $("reference-fields");
+  const frameInputs = [...referenceFields.querySelectorAll('input[type="file"]')];
   let backends;
   let busy = false;
   let jobId = null;
@@ -39,6 +42,13 @@
   function updateMode() {
     const backend = form.elements.backend.value;
     const vast = backends?.vast;
+    const supportsReferences = backend === "vast";
+    useReferences.disabled = busy || !supportsReferences;
+    referenceFields.hidden = !supportsReferences || !useReferences.checked;
+    for (const input of frameInputs) {
+      input.required = !referenceFields.hidden;
+    }
+    $("renovation").disabled = busy;
     hint.textContent = backend === "preview"
       ? "Renders a storyboard on the server CPU."
       : vast?.available === false
@@ -141,6 +151,20 @@
     }
   }
 
+  useReferences.addEventListener("change", updateMode);
+
+  function encodeFrame(file) {
+    if (!file || file.size > 1_000_000) {
+      throw new Error("Choose seven reference images up to 1 MB each.");
+    }
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.onerror = () => reject(new Error("Could not read a reference image."));
+      reader.readAsDataURL(file);
+    });
+  }
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (generate.disabled) return;
@@ -151,6 +175,7 @@
       return;
     }
     const backend = form.elements.backend.value;
+    const guided = backend === "vast" && useReferences.checked;
     showError("");
     player.hidden = true;
     player.removeAttribute("src");
@@ -161,9 +186,15 @@
     status.textContent = "Preparing your prompt…";
     setBusy(true);
     try {
-      // The director endpoint exports a different schema. Jobs accept the original prompt or web manifest.
-      await post("/api/director-manifest", { manifest });
-      const job = await post("/api/jobs", { manifest, backend });
+      let job;
+      if (guided) {
+        status.textContent = "Preparing reference frames…";
+        const frames = await Promise.all(frameInputs.map((input) => encodeFrame(input.files[0])));
+        job = await post("/api/renovation-jobs", { brief: manifest, duration: Number($("duration").value), frames });
+      } else {
+        await post("/api/director-manifest", { manifest });
+        job = await post("/api/jobs", { manifest, backend });
+      }
       jobId = job.id;
       cancel.hidden = false;
       await track(job);

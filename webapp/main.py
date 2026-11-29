@@ -33,6 +33,12 @@ class JobRequest(BaseModel):
     backend: str = Field("preview", description="preview | vast")
 
 
+class RenovationRequest(BaseModel):
+    brief: str = Field(max_length=2500)
+    duration: int
+    frames: list[str] = Field(min_length=7, max_length=7)
+
+
 class ManifestRequest(BaseModel):
     manifest: str
 
@@ -184,6 +190,11 @@ def api_director_manifest(req: ManifestRequest):
 def api_create_job(req: JobRequest):
     job = jobs.create(req.manifest, req.backend.lower())
     return job.public()
+
+
+@app.post("/api/renovation-jobs", status_code=202)
+def api_create_renovation_job(req: RenovationRequest):
+    return jobs.create_renovation(req.brief, req.duration, req.frames).public()
 
 
 @app.get("/api/jobs")

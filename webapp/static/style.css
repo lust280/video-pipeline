@@ -125,3 +125,10 @@ a.history-entry:hover .job-title { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   .stage.is-busy .dot-grid { animation: none; }
 }
+
+.renovation { margin: 1rem 0 0; padding: .75rem; border: 1px solid var(--border); border-radius: .65rem; min-width: 0; }
+.renovation legend { font-size: .9rem; padding: 0 .35rem; }
+#reference-fields > label, .reference-grid { margin-top: .8rem; }
+.reference-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
+.reference-grid label, #reference-fields > label { display: block; font-size: .85rem; }
+.reference-grid input { display: block; max-width: 100%; margin-top: .3rem; }

@@ -17,6 +17,7 @@ from .assemble import RenderError
 from .config import Settings, get_settings
 from .manifest import ManifestError, load_and_normalize
 from .preview import render_preview
+from .renovation import reference_frames, renovation_manifest, save_reference_frames
 from .vast import VastError, check_config, run_vast
 
 QUEUED, RUNNING, DONE, ERROR, CANCELLED = "queued", "running", "done", "error", "cancelled"
@@ -58,18 +59,29 @@ class JobManager:
 
     # ------------------------------------------------------------------ API
     def create(self, manifest_text: str, backend: str) -> Job:
-        s = self._settings_fn()
         if backend not in ("preview", "vast"):
             raise ManifestError("backend must be 'preview' or 'vast'.")
-        manifest = load_and_normalize(manifest_text)  # raises ManifestError (HTTP 400)
+        return self._create(load_and_normalize(manifest_text), backend)
+
+    def create_renovation(self, brief: str, duration: int, frames: list[str]) -> Job:
+        return self._create(renovation_manifest(brief, duration), "vast", reference_frames(frames))
+
+    def _create(self, manifest: dict, backend: str, frames: list[bytes] | None = None) -> Job:
         if backend == "vast":
-            err = check_config(s)
+            err = check_config(self._settings_fn())
             if err:
                 raise VastError(err)
         job = Job(id=uuid.uuid4().hex[:12], backend=backend, title=manifest["title"])
         jdir = self.job_dir(job.id)
         jdir.mkdir(parents=True, exist_ok=True)
-        (jdir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        try:
+            if frames:
+                save_reference_frames(jdir, frames)
+                manifest["reference_count"] = len(frames)
+            (jdir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        except OSError:
+            shutil.rmtree(jdir, ignore_errors=True)
+            raise
         with self._lock:
             self._jobs[job.id] = job
             self._cancel[job.id] = threading.Event()

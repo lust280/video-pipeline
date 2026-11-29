@@ -154,5 +154,18 @@ def join_clips(ffmpeg: str, clips: list[Path], durations: list[float], ttype: st
     return out
 
 
+def join_cut_clips(ffmpeg: str, clips: list[Path], out: Path, workdir: Path,
+                   cancel: CancelFn | None = None) -> Path:
+    """Join clips normalised to matching H.264/AAC streams without re-encoding."""
+    listing = workdir / "clips.ffconcat"
+    if any(clip.parent != workdir or not clip.name.replace("_", "").replace(".", "").isalnum()
+           for clip in clips):
+        raise RenderError("invalid normalised clip path")
+    listing.write_text("ffconcat version 1.0\n" + "".join(f"file '{clip.name}'\n" for clip in clips))
+    run(ffmpeg_cmd(ffmpeg, "-f", "concat", "-safe", "1", "-i", str(listing),
+                   "-c", "copy", "-movflags", "+faststart", str(out)), cancel)
+    return out
+
+
 def cleanup(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)

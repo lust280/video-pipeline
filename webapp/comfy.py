@@ -56,6 +56,17 @@ class ComfyClient:
         r.raise_for_status()
         return r.json()
 
+    def upload_image(self, path: Path, name: str) -> str:
+        with path.open("rb") as image:
+            response = self.s.post(self.base + "/upload/image",
+                                   files={"image": (name, image, "image/jpeg")},
+                                   data={"type": "input"}, timeout=60)
+        response.raise_for_status()
+        result = response.json()
+        if not result.get("name"):
+            raise ComfyError("ComfyUI did not return the uploaded image name.")
+        return "/".join(filter(None, (result.get("subfolder"), result["name"])))
+
     def submit(self, workflow: dict) -> str:
         r = self.s.post(self.base + "/prompt", json={"prompt": workflow, "client_id": self.client_id}, timeout=60)
         if r.status_code != 200:

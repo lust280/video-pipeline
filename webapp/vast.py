@@ -24,11 +24,12 @@ from typing import Callable
 
 import requests
 
-from .assemble import RenderError, cleanup, join_clips, normalise_clip
+from .assemble import RenderError, cleanup, join_clips, join_cut_clips, normalise_clip
 from .comfy import ComfyClient, ComfyError, load_workflow, missing_models, set_inputs
 from .config import REPO_ROOT, Settings, is_placeholder
 from .manifest import ASPECT_SIZE
 from .preview import find_ffmpeg
+from .renovation import condition_workflow
 
 ProgressFn = Callable[[float, str], None]
 CancelFn = Callable[[], bool]
@@ -276,6 +277,11 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
     if not wf_path.exists():
         raise VastError(f"Workflow file not found: {wf_path}")
     base_wf = load_workflow(wf_path)
+    reference_count = manifest.get("reference_count", 0)
+    guides = None
+    if reference_count:
+        base_wf = load_workflow(REPO_ROOT / "webapp/workflows/ltx25_t2v_gguf.api.json")
+        guides = load_workflow(REPO_ROOT / "skills/ltx25-image-to-video/workflows/ltx25_start_frame_i2v.api.json")
     ffmpeg = find_ffmpeg(s)
     work = out_path.parent / (out_path.stem + "_work")
     work.mkdir(parents=True, exist_ok=True)
@@ -359,7 +365,21 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             raise VastError("The ComfyUI server is missing what the workflow needs: " + "; ".join(missing[:6])
                             + ". See skills/ltx25-image-to-video/references/requirements.md.")
 
-        # ---- 2. one text-to-video render per scene
+        references = []
+        if guides:
+            required = ("LoadImage", "ResizeImageMaskNode", "LTXVPreprocess",
+                        "LTXVImgToVideoInplace", "LTXVAddGuide", "LTXVCropGuides")
+            unavailable = [node for node in required if node not in info]
+            if unavailable:
+                raise VastError("ComfyUI is missing reference-frame nodes: " + ", ".join(unavailable))
+            progress(0.09, "Uploading reference frames")
+            for i in range(reference_count):
+                if cancelled():
+                    raise RenderError("cancelled")
+                references.append(comfy.upload_image(out_path.parent / f"reference-{i}.jpg",
+                                                     f"vp-{job_id}-reference-{i}.jpg"))
+
+        # ---- 2. render each shot with its adjacent frames when available
         brief = manifest["brief"]
         fps = 24  # the upstream LTX graph is built for 24 fps
         bw, bh = BASE_SIZE[brief["aspect"]]
@@ -375,6 +395,8 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
                 "900.string_a": prompt, "356.width": bw, "356.height": bh, "356.length": frames,
                 "366.frames_number": frames, "338.noise_seed": 1000 + i, "339.noise_seed": 2000 + i,
             })
+            if guides:
+                condition_workflow(wf, guides, references[i], references[i + 1])
             lo, hi = 0.10 + 0.75 * i / n, 0.10 + 0.75 * (i + 1) / n
             progress(lo, f"Rendering scene {i + 1}/{n} on GPU: {sc['title']}")
             pid = comfy.submit(wf)
@@ -404,8 +426,11 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             length = scenes[i]["duration_s"] + (tdur if i < n - 1 else 0.0)
             norm.append(normalise_clip(ffmpeg, f, work / f"norm_{i:02d}.mp4", W, H, fps, length, s.preview_preset, cancelled))
         progress(0.96, "Joining scenes")
-        join_clips(ffmpeg, norm, [sc["duration_s"] for sc in scenes], manifest["transition"]["type"], tdur,
-                   W, H, fps, out_path, work, s.preview_preset, cancelled)
+        if tdur == 0:
+            join_cut_clips(ffmpeg, norm, out_path, work, cancelled)
+        else:
+            join_clips(ffmpeg, norm, [sc["duration_s"] for sc in scenes], manifest["transition"]["type"], tdur,
+                       W, H, fps, out_path, work, s.preview_preset, cancelled)
         progress(1.0, "Done")
         return out_path
     except (ComfyError, requests.RequestException) as e:
