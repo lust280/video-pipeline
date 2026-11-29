@@ -148,7 +148,15 @@ class JobManager:
 
     def list(self) -> list[dict]:
         with self._lock:
-            return [j.public() for j in sorted(self._jobs.values(), key=lambda j: -j.created)]
+            jobs = dict(self._jobs)
+        root = self._settings_fn().output_dir / "jobs"
+        if root.is_dir():
+            for directory in root.iterdir():
+                if directory.name.isalnum() and directory.name not in jobs:
+                    job = self.get(directory.name)
+                    if job:
+                        jobs[job.id] = job
+        return [j.public() for j in sorted(jobs.values(), key=lambda j: -j.created)]
 
     # ------------------------------------------------------------------ internals
     def _save(self, job: Job) -> None:
