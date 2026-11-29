@@ -58,10 +58,16 @@ class JobManager:
         self._slot = threading.Semaphore(1)  # one render at a time: keeps small Render instances healthy
 
     # ------------------------------------------------------------------ API
-    def create(self, manifest_text: str, backend: str) -> Job:
+    def create(self, manifest_text: str, backend: str, *, automatic: bool = False) -> Job:
         if backend not in ("preview", "vast"):
             raise ManifestError("backend must be 'preview' or 'vast'.")
-        return self._create(load_and_normalize(manifest_text), backend)
+        manifest = load_and_normalize(manifest_text)
+        if automatic:
+            if backend != "vast":
+                raise ManifestError("Automatic references require GPU mode.")
+            manifest["automatic_references"] = True
+            manifest["transition"]["duration_s"] = 0
+        return self._create(manifest, backend)
 
     def create_renovation(self, brief: str, duration: int, frames: list[str]) -> Job:
         return self._create(renovation_manifest(brief, duration), "vast", reference_frames(frames))

@@ -58,11 +58,10 @@
       : vast?.available === false
         ? `GPU unavailable: ${vast.reason || "Choose Preview to continue."}`
         : "GPU time may be billed by Vast.ai.";
-    const guided = supportsReferences && useReferences.checked;
-    review.hidden = guided || !plan;
-    review.disabled = busy || guided;
-    generate.textContent = planning ? "Planning…" : guided || plan ? "Generate video" : "Plan video";
-    generate.disabled = planning || busy || ((guided || plan) && backends?.[backend]?.available === false);
+    review.hidden = backend === "vast" || !plan;
+    review.disabled = busy || backend === "vast";
+    generate.textContent = planning ? "Planning…" : backend === "vast" || plan ? "Generate video" : "Plan video";
+    generate.disabled = planning || busy || backends?.[backend]?.available === false;
   }
 
   function setBusy(value) {
@@ -223,7 +222,7 @@
     const backend = form.elements.backend.value;
     const guided = backend === "vast" && useReferences.checked;
     showError("");
-    if (!guided && !plan) {
+    if (backend === "preview" && !plan) {
       planning = true;
       prompt.disabled = true;
       updateMode();
@@ -252,6 +251,8 @@
         status.textContent = "Preparing reference frames…";
         const frames = await Promise.all(frameInputs.map((input) => encodeFrame(input.files[0])));
         job = await post("/api/renovation-jobs", { brief: manifest, duration: Number($("duration").value), frames });
+      } else if (backend === "vast") {
+        job = await post("/api/jobs", { manifest, backend, automatic: true });
       } else {
         job = await post("/api/jobs", { manifest: JSON.stringify(plan), backend });
       }

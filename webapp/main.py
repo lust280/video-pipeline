@@ -32,6 +32,7 @@ STATIC = WEBAPP_DIR / "static"
 class JobRequest(BaseModel):
     manifest: str = Field(..., description="JSON or YAML manifest, or a plain-text prompt")
     backend: str = Field("preview", description="preview | vast")
+    automatic: bool = False
 
 
 class RenovationRequest(BaseModel):
@@ -198,7 +199,7 @@ def api_director_manifest(req: ManifestRequest):
 
 @app.post("/api/jobs", status_code=202)
 def api_create_job(req: JobRequest):
-    job = jobs.create(req.manifest, req.backend.lower())
+    job = jobs.create(req.manifest, req.backend.lower(), automatic=req.automatic)
     return job.public()
 
 

@@ -552,3 +552,40 @@ def test_config_reports_scene_chain_on_by_default():
 
     cfg = TestClient(app).get("/api/config").json()
     assert cfg["backends"]["vast"]["scene_chain"] is True
+
+
+def test_automatic_storyboard_shares_boundary_and_preserves_scene_changes(tmp_path, monkeypatch):
+    from webapp import storyboard
+
+    class Comfy:
+        def __init__(self):
+            self.graphs = []
+
+        def submit(self, graph):
+            self.graphs.append(graph)
+            return str(len(self.graphs))
+
+        def wait(self, job, timeout, cancelled):
+            return job
+
+        def download_video(self, job, directory):
+            return directory / "shot.mp4"
+
+        def upload_image(self, frame, name):
+            return name
+
+    monkeypatch.setattr(storyboard, "extract_last_frame", lambda ffmpeg, src, dst, *args: dst)
+    root = Path(__file__).resolve().parent.parent
+    s = get_settings()
+    base = json.loads((root / s.comfy_workflow).read_text())
+    i2v = json.loads((root / s.comfy_i2v_workflow).read_text())
+    manifest = load_and_normalize("Scene 1 (0-6s): A bottle stands on a shelf.\nScene 2 (6-12s): Rotate the bottle.\nScene 3 (12-18s): A fox crosses a field.")
+    manifest["scenes"][2]["continue_previous"] = False
+    comfy = Comfy()
+    frames = storyboard.render_storyboard(comfy, base, i2v, manifest["scenes"], manifest["brief"],
+                                          "ffmpeg", tmp_path, "test", 544, 960, 5, lambda: False, lambda *_: None)
+    assert len(comfy.graphs) == 5
+    assert frames[0][1] == frames[1][0]
+    assert frames[1][1] != frames[2][0]
+    assert ["401" in graph for graph in comfy.graphs] == [False, True, True, False, True]
+    assert all(graph["356"]["inputs"]["length"] == 9 for graph in comfy.graphs)

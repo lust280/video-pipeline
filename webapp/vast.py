@@ -31,6 +31,7 @@ from .config import REPO_ROOT, Settings, is_placeholder
 from .manifest import ASPECT_SIZE
 from .preview import find_ffmpeg
 from .renovation import condition_workflow
+from .storyboard import render_storyboard
 
 ProgressFn = Callable[[float, str], None]
 CancelFn = Callable[[], bool]
@@ -282,12 +283,13 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
         raise VastError(f"Workflow file not found: {wf_path}")
     base_wf = load_workflow(wf_path)
     reference_count = manifest.get("reference_count", 0)
+    automatic = manifest.get("automatic_references", False)
     guides = None
     i2v_wf = None
-    if reference_count:
+    if reference_count or automatic:
         base_wf = load_workflow(REPO_ROOT / "webapp/workflows/ltx25_t2v_gguf.api.json")
         guides = load_workflow(REPO_ROOT / "skills/ltx25-image-to-video/workflows/ltx25_start_frame_i2v.api.json")
-    elif s.vast_scene_chain:
+    if automatic or (not reference_count and s.vast_scene_chain):
         i2v_path = _wf(s.comfy_i2v_workflow)
         if not i2v_path.exists():
             raise VastError(f"I2V workflow file not found: {i2v_path}")
@@ -411,12 +413,16 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
         W, H = ASPECT_SIZE[brief["aspect"]]
         scenes = manifest["scenes"]
         n = len(scenes)
+        anchors = []
+        if automatic:
+            anchors = render_storyboard(comfy, base_wf, i2v_wf, scenes, brief, ffmpeg, work,
+                                        job_id, bw, bh, s.shot_timeout_s, cancelled, progress)
         shot_files: list[Path] = []
         for i, sc in enumerate(scenes):
             if cancelled():
                 raise RenderError("cancelled")
             frames = frames_for(sc["duration_s"], fps, s.max_shot_frames)
-            chained = bool(i2v_wf) and i > 0 and sc["continue_previous"]
+            chained = not guides and bool(i2v_wf) and i > 0 and sc["continue_previous"]
             prompt = scene_prompt(brief, sc, chained=chained, index=i)
             graph = i2v_wf if chained else base_wf
             sets = {
@@ -427,7 +433,8 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
                 sets["373.text"] = NEGATIVE_PROMPT
             wf = set_inputs(copy.deepcopy(graph), sets)
             if guides:
-                condition_workflow(wf, guides, references[i], references[i + 1])
+                start, end = anchors[i] if automatic else (references[i], references[i + 1])
+                condition_workflow(wf, guides, start, end)
             elif chained:
                 progress(0.10 + 0.75 * i / n, f"Extracting last frame for scene {i + 1}/{n}")
                 frame_path = work / f"last_{i:02d}.jpg"
@@ -435,8 +442,10 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
                 uploaded = comfy.upload_image(frame_path, f"vp-{job_id}-s{i:02d}.jpg")
                 set_inputs(wf, {"401.image": uploaded})
                 log(f"scene {sc['id']}: chaining from last frame of scene {i} ({uploaded})")
-            lo, hi = 0.10 + 0.75 * i / n, 0.10 + 0.75 * (i + 1) / n
-            kind = "I2V" if chained else "T2V"
+            start_progress = 0.25 if automatic else 0.10
+            span = 0.85 - start_progress
+            lo, hi = start_progress + span * i / n, start_progress + span * (i + 1) / n
+            kind = "guided I2V" if guides else "I2V" if chained else "T2V"
             progress(lo, f"Rendering scene {i + 1}/{n} on GPU ({kind}): {sc['title']}")
             pid = comfy.submit(wf)
             log(f"scene {sc['id']}: submitted {kind} prompt_id={pid} ({frames} frames @ {bw}x{bh} base)")
