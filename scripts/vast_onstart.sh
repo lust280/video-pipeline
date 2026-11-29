@@ -36,7 +36,9 @@ if [ -x "$ROOT/venv/bin/python" ] && "$ROOT/venv/bin/python" -m pip --version >/
 say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$STATUS"; }
 
 # ---- 0. watchdog (self-destruct) -------------------------------------------------------------
-if [ -n "${CONTAINER_API_KEY:-}" ] && [ -n "${CONTAINER_ID:-}" ]; then
+# Disabled when VP_KEEP_INSTANCE=1 or VP_MAX_MINUTES=0 (persistent GPU reused across jobs).
+if [ -n "${CONTAINER_API_KEY:-}" ] && [ -n "${CONTAINER_ID:-}" ] \
+   && [ "${VP_KEEP_INSTANCE:-0}" != "1" ] && [ "${VP_MAX_MINUTES:-90}" != "0" ]; then
   nohup "$PY" - "${VP_MAX_MINUTES:-90}" >/root/vp-watchdog.log 2>&1 <<'PYEOF' &
 import os, sys, time, urllib.request
 time.sleep(float(sys.argv[1]) * 60)
@@ -49,6 +51,8 @@ for _ in range(10):
         print("destroy failed:", e); time.sleep(30)
 PYEOF
   say "watchdog: this instance destroys itself after ${VP_MAX_MINUTES:-90} min"
+else
+  say "watchdog: disabled (persistent instance)"
 fi
 
 # ---- 1. status server on 8188 while we set up ------------------------------------------------

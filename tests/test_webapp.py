@@ -329,3 +329,158 @@ def test_lost_job_is_reported_instead_of_404():
     jobs.add_lost("lost123", "The web server restarted while this GPU job was running")
     j = TestClient(app).get("/api/jobs/lost123").json()
     assert j["state"] == "error" and "restarted" in j["error"]
+
+
+def test_find_reusable_instance_prefers_running_with_port():
+    running = {"id": 2, "label": "video-pipeline-keep", "actual_status": "running",
+               "public_ipaddr": "1.2.3.4", "ports": {"8188/tcp": [{"HostIp": "0.0.0.0", "HostPort": "40123"}]}}
+    booting = {"id": 3, "label": "video-pipeline-abc", "actual_status": "loading"}
+    dead = {"id": 4, "label": "video-pipeline-old", "actual_status": "exited"}
+    other = {"id": 5, "label": "something-else", "actual_status": "running",
+             "public_ipaddr": "1.2.3.4", "ports": {"8188/tcp": [{"HostIp": "0.0.0.0", "HostPort": "1"}]}}
+    assert vast.find_reusable_instance([dead, other, booting, running])["id"] == 2
+    assert vast.find_reusable_instance([dead, booting])["id"] == 3
+    assert vast.find_reusable_instance([dead, other]) is None
+    assert vast.find_reusable_instance([]) is None
+
+
+def test_create_instance_body_disables_watchdog_when_keeping(monkeypatch):
+    monkeypatch.setenv("VAST_API_KEY", "k")
+    monkeypatch.setenv("VAST_KEEP_INSTANCE", "1")
+    c = vast.VastClient("k")
+    seen = {}
+
+    def fake(method, path, **kw):
+        seen.update(method=method, path=path, body=kw["json"])
+        return {"success": True, "new_contract": 88}
+
+    c._call = fake
+    assert c.create_instance(5, get_settings(), "video-pipeline-keep") == 88
+    env = seen["body"]["env"]
+    assert env["VP_KEEP_INSTANCE"] == "1" and env["VP_MAX_MINUTES"] == "0"
+    assert seen["body"]["label"] == "video-pipeline-keep"
+
+
+def _fake_comfy_clip(tmp_path):
+    clip = tmp_path / "scene.mp4"
+    subprocess.run([find_ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=272x480:rate=24:duration=3",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-shortest", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", str(clip)], check=True)
+    FakeComfy.clip, FakeComfy.submitted = clip.read_bytes(), []
+    srv = HTTPServer(("127.0.0.1", 0), FakeComfy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_keep_instance_reuses_warm_gpu_and_does_not_destroy(monkeypatch, tmp_path):
+    srv = _fake_comfy_clip(tmp_path)
+    port = str(srv.server_port)
+    monkeypatch.setenv("VAST_API_KEY", "k")
+    monkeypatch.setenv("VAST_KEEP_INSTANCE", "1")
+    monkeypatch.setenv("PREVIEW_X264_PRESET", "ultrafast")
+    created, destroyed, logs = [], [], []
+    inst = {"id": 99, "label": "video-pipeline-keep", "actual_status": "running", "dph_total": 0.57,
+            "public_ipaddr": "127.0.0.1", "ports": {"8188/tcp": [{"HostIp": "0.0.0.0", "HostPort": port}]}}
+
+    class FakeVast:
+        def __init__(self, *a, **k):
+            pass
+
+        def list_instances(self):
+            return [inst]
+
+        def instance(self, iid):
+            return inst
+
+        def create_instance(self, *a, **k):
+            created.append(1)
+            raise AssertionError("should reuse the warm instance, not rent")
+
+        def search_offers(self, s):
+            return [{"id": 1, "gpu_name": "A40", "gpu_ram": 48000, "dph_total": 0.4}]
+
+        def destroy(self, iid):
+            destroyed.append(iid)
+
+    monkeypatch.setattr(vast, "VastClient", FakeVast)
+    out = vast.run_vast(normalize(SMALL), tmp_path / "reuse.mp4", get_settings(), "job1",
+                        lambda f, t: None, lambda: False, logs.append)
+    srv.shutdown()
+    assert abs(duration(out) - 4.0) < 0.2
+    assert created == [] and destroyed == []
+    assert any("reusing warm GPU instance 99" == m or m.startswith("reusing warm GPU instance 99") for m in logs)
+    assert any("Keeping Vast instance 99" in m for m in logs)
+
+
+def test_keep_instance_rents_new_and_does_not_destroy(monkeypatch, tmp_path):
+    srv = _fake_comfy_clip(tmp_path)
+    port = str(srv.server_port)
+    monkeypatch.setenv("VAST_API_KEY", "k")
+    monkeypatch.setenv("VAST_KEEP_INSTANCE", "1")
+    monkeypatch.setenv("PREVIEW_X264_PRESET", "ultrafast")
+    created, destroyed, logs = [], [], []
+    inst = {"id": 77, "label": "video-pipeline-keep", "actual_status": "running", "dph_total": 0.4,
+            "public_ipaddr": "127.0.0.1", "ports": {"8188/tcp": [{"HostIp": "0.0.0.0", "HostPort": port}]}}
+
+    class FakeVast:
+        def __init__(self, *a, **k):
+            pass
+
+        def list_instances(self):
+            return []
+
+        def instance(self, iid):
+            return inst
+
+        def create_instance(self, offer_id, s, label):
+            created.append(label)
+            return 77
+
+        def search_offers(self, s):
+            return [{"id": 1, "gpu_name": "A40", "gpu_ram": 48000, "dph_total": 0.4, "geolocation": "Frankfurt, DE"}]
+
+        def destroy(self, iid):
+            destroyed.append(iid)
+
+    monkeypatch.setattr(vast, "VastClient", FakeVast)
+    out = vast.run_vast(normalize(SMALL), tmp_path / "rent.mp4", get_settings(), "job2",
+                        lambda f, t: None, lambda: False, logs.append)
+    srv.shutdown()
+    assert abs(duration(out) - 4.0) < 0.2
+    assert created == ["video-pipeline-keep"] and destroyed == []
+    assert "renting new instance" in logs
+    assert any("Keeping Vast instance 77" in m for m in logs)
+    assert any("no self-destruct watchdog" in m for m in logs)
+
+
+def test_startup_cleanup_skipped_when_keeping_but_manual_cleanup_destroys(monkeypatch):
+    monkeypatch.setenv("VAST_API_KEY", "k")
+    monkeypatch.setenv("VAST_KEEP_INSTANCE", "1")
+    monkeypatch.setenv("ADMIN_TOKEN", "secret")
+    destroyed = []
+
+    class FakeVast:
+        def __init__(self, *a, **k):
+            pass
+
+        def list_instances(self):
+            return [{"id": 42, "label": "video-pipeline-keep", "actual_status": "running", "dph_total": 0.5}]
+
+        def destroy(self, iid):
+            destroyed.append(iid)
+
+        def credit(self):
+            return 9.0
+
+    monkeypatch.setattr("webapp.main.VastClient", FakeVast)
+    from webapp import main as mainmod
+
+    assert mainmod._destroy_orphans("startup") == []
+    assert destroyed == []
+    c = TestClient(mainmod.app)
+    assert c.get("/api/config").json()["backends"]["vast"]["keep_instance"] is True
+    assert c.get("/api/config").json()["backends"]["vast"]["mode"] == "reuse a kept Vast.ai GPU"
+    assert c.post("/api/vast/cleanup").status_code == 403
+    r = c.post("/api/vast/cleanup", headers={"X-Admin-Token": "secret"})
+    assert r.status_code == 200 and r.json()["destroyed"] == [42]
+    assert destroyed == [42]

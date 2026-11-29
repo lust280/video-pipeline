@@ -112,7 +112,13 @@ class VastClient:
 
     def create_instance(self, offer_id: int, s: Settings, label: str) -> int:
         body: dict = {"client_id": "me", "label": label, "disk": s.vast_disk_gb}
-        env = {f"-p {COMFY_INTERNAL_PORT}:{COMFY_INTERNAL_PORT}": "1", "VP_MAX_MINUTES": str(s.vast_max_minutes)}
+        env = {f"-p {COMFY_INTERNAL_PORT}:{COMFY_INTERNAL_PORT}": "1"}
+        if s.vast_keep_instance:
+            # Persistent mode: skip the onstart self-destruct watchdog (VP_MAX_MINUTES=0).
+            env["VP_KEEP_INSTANCE"] = "1"
+            env["VP_MAX_MINUTES"] = "0"
+        else:
+            env["VP_MAX_MINUTES"] = str(s.vast_max_minutes)
         if s.hf_token:
             env["HF_TOKEN"] = s.hf_token
         if s.vast_template_hash:
@@ -214,6 +220,53 @@ def frames_for(seconds: float, fps: int = 24, max_frames: int = 241) -> int:
     return min(8 * n + 1, max_frames)
 
 
+KEEP_LABEL = "video-pipeline-keep"
+PIPELINE_LABEL_PREFIX = "video-pipeline-"
+TERMINAL_STATES = frozenset({"exited", "offline", "unknown", "destroyed", "stopped"})
+
+
+def is_pipeline_instance(inst: dict) -> bool:
+    return str(inst.get("label") or "").startswith(PIPELINE_LABEL_PREFIX)
+
+
+def find_reusable_instance(instances: list[dict]) -> dict | None:
+    """Pick a non-terminal video-pipeline instance, preferring one that already exposes port 8188."""
+    candidates = []
+    for inst in instances:
+        if not is_pipeline_instance(inst):
+            continue
+        if str(inst.get("actual_status") or "").lower() in TERMINAL_STATES:
+            continue
+        candidates.append(inst)
+    if not candidates:
+        return None
+    with_url = [i for i in candidates if comfy_url_from_instance(i)]
+    return (with_url or candidates)[0]
+
+
+def wait_for_instance_url(vast: VastClient, instance_id: int, s: Settings,
+                          cancelled: CancelFn, progress: ProgressFn, log: LogFn) -> str:
+    """Wait until the instance is running and port 8188 is mapped; return the public ComfyUI URL."""
+    t0, url, last_st = time.time(), None, None
+    while time.time() - t0 < s.vast_boot_timeout_s:
+        if cancelled():
+            raise RenderError("cancelled")
+        inst = vast.instance(instance_id)
+        st = inst.get("actual_status")
+        if st != last_st:
+            log(f"instance status: {st or 'provisioning'} {str(inst.get('status_msg') or '')[:160]}")
+            last_st = st
+        progress(0.05, f"Instance status: {st or 'provisioning'} ({int(time.time() - t0)} s)")
+        if st in ("exited", "offline", "unknown"):
+            raise VastError(f"Vast instance {instance_id} went to state '{st}': {str(inst.get('status_msg') or '')[:200]}")
+        if st == "running":
+            url = comfy_url_from_instance(inst, s.comfy_scheme)
+            if url:
+                return url
+        time.sleep(10)
+    raise VastError("The Vast instance did not expose ComfyUI (port 8188) in time.")
+
+
 def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress: ProgressFn,
              cancelled: CancelFn, log: LogFn) -> Path:
     err = check_config(s)
@@ -241,47 +294,47 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             log(f"Using existing ComfyUI server {url}")
         else:
             vast = VastClient(s.vast_api_key, s.vast_api_base)
-            progress(0.02, "Searching Vast.ai offers")
-            offers = vast.search_offers(s)
-            if not offers:
-                raise VastError(
-                    f"No Vast.ai offers match (GPU in [{s.vast_gpu_names}], >= {s.vast_min_gpu_ram_gb:g} GB VRAM, "
-                    f"<= ${s.vast_max_dph:.2f}/h, {s.vast_disk_gb} GB disk). Raise VAST_MAX_DPH or widen VAST_GPU_NAMES.")
-            for offer in offers[:4]:  # cheap offers get taken fast: fall through to the next one
-                dph = float(offer.get("dph_total", 0))
-                log(f"Renting offer {offer['id']}: {offer.get('gpu_name')} {float(offer.get('gpu_ram', 0)) / 1000:.0f} GB, "
-                    f"~${dph:.3f}/h, {offer.get('geolocation') or '?'}")
-                progress(0.04, f"Renting {offer.get('gpu_name')} (~${dph:.2f}/h)")
-                try:
-                    instance_id = vast.create_instance(int(offer["id"]), s, f"video-pipeline-{job_id}")
-                    rented_at, rented_dph = time.time(), dph
-                    break
-                except VastError as e:
-                    log(f"offer {offer['id']} failed: {e}")
+            if s.vast_keep_instance:
+                existing = find_reusable_instance(vast.list_instances())
+                if existing:
+                    instance_id = int(existing["id"])
+                    rented_at, rented_dph = time.time(), float(existing.get("dph_total") or 0)
+                    log(f"reusing warm GPU instance {instance_id}")
+                    progress(0.04, f"Reusing warm GPU instance {instance_id}")
+                    url = comfy_url_from_instance(existing, s.comfy_scheme)
+                    if not url:
+                        url = wait_for_instance_url(vast, instance_id, s, cancelled, progress, log)
+                    log(f"ComfyUI expected at {url}")
             if not instance_id:
-                raise VastError("Could not rent any of the cheapest matching Vast.ai offers; try again in a minute.")
-            log(f"Created Vast instance {instance_id} (destroyed when this job ends; self-destructs after "
-                f"{s.vast_max_minutes} min in any case)")
-            t0, url, last_st = time.time(), None, None
-            while time.time() - t0 < s.vast_boot_timeout_s:
-                if cancelled():
-                    raise RenderError("cancelled")
-                inst = vast.instance(instance_id)
-                st = inst.get("actual_status")
-                if st != last_st:
-                    log(f"instance status: {st or 'provisioning'} {str(inst.get('status_msg') or '')[:160]}")
-                    last_st = st
-                progress(0.05, f"Instance status: {st or 'provisioning'} ({int(time.time() - t0)} s)")
-                if st in ("exited", "offline", "unknown"):
-                    raise VastError(f"Vast instance {instance_id} went to state '{st}': {str(inst.get('status_msg') or '')[:200]}")
-                if st == "running":
-                    url = comfy_url_from_instance(inst, s.comfy_scheme)
-                    if url:
+                progress(0.02, "Searching Vast.ai offers")
+                offers = vast.search_offers(s)
+                if not offers:
+                    raise VastError(
+                        f"No Vast.ai offers match (GPU in [{s.vast_gpu_names}], >= {s.vast_min_gpu_ram_gb:g} GB VRAM, "
+                        f"<= ${s.vast_max_dph:.2f}/h, {s.vast_disk_gb} GB disk). Raise VAST_MAX_DPH or widen VAST_GPU_NAMES.")
+                if s.vast_keep_instance:
+                    log("renting new instance")
+                for offer in offers[:4]:  # cheap offers get taken fast: fall through to the next one
+                    dph = float(offer.get("dph_total", 0))
+                    log(f"Renting offer {offer['id']}: {offer.get('gpu_name')} {float(offer.get('gpu_ram', 0)) / 1000:.0f} GB, "
+                        f"~${dph:.3f}/h, {offer.get('geolocation') or '?'}")
+                    progress(0.04, f"Renting {offer.get('gpu_name')} (~${dph:.2f}/h)")
+                    try:
+                        label = KEEP_LABEL if s.vast_keep_instance else f"video-pipeline-{job_id}"
+                        instance_id = vast.create_instance(int(offer["id"]), s, label)
+                        rented_at, rented_dph = time.time(), dph
                         break
-                time.sleep(10)
-            if not url:
-                raise VastError("The Vast instance did not expose ComfyUI (port 8188) in time.")
-            log(f"ComfyUI expected at {url}")
+                    except VastError as e:
+                        log(f"offer {offer['id']} failed: {e}")
+                if not instance_id:
+                    raise VastError("Could not rent any of the cheapest matching Vast.ai offers; try again in a minute.")
+                if s.vast_keep_instance:
+                    log(f"Created Vast instance {instance_id} (kept after this job; no self-destruct watchdog)")
+                else:
+                    log(f"Created Vast instance {instance_id} (destroyed when this job ends; self-destructs after "
+                        f"{s.vast_max_minutes} min in any case)")
+                url = wait_for_instance_url(vast, instance_id, s, cancelled, progress, log)
+                log(f"ComfyUI expected at {url}")
 
         comfy = ComfyClient(url, s.comfyui_token, s.comfy_verify_tls)
         progress(0.08, "Waiting for ComfyUI to start (installing + downloading ~43 GB of models)")
@@ -338,6 +391,10 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             vast.destroy(instance_id)
             log(f"Destroyed Vast instance {instance_id}. {cost_note()}")
             instance_id = None
+        elif vast and instance_id and s.vast_keep_instance:
+            rate = f" (~${rented_dph:.3f}/h)" if rented_dph else ""
+            log(f"Keeping Vast instance {instance_id} running{rate} for the next job. "
+                "POST /api/vast/cleanup to destroy it.")
 
         W, H = ASPECT_SIZE[brief["aspect"]]
         tdur = manifest["transition"]["duration_s"] if n > 1 else 0.0

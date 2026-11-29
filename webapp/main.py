@@ -47,24 +47,41 @@ async def _vast_error(_, exc: VastError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
-def _destroy_orphans(reason: str) -> list[int]:
-    """Destroy every video-pipeline-* Vast instance that no running job owns (e.g. left over after a restart)."""
+def _destroy_orphans(reason: str, *, force: bool = False) -> list[int]:
+    """Destroy video-pipeline-* Vast instances.
+
+    In normal mode, every instance that no running job owns is destroyed (startup orphan cleanup).
+    In VAST_KEEP_INSTANCE mode, startup cleanup is skipped so the warm GPU stays up; pass force=True
+    (the admin cleanup endpoint) to destroy kept instances on demand, including one a job still owns.
+    """
     s = get_settings()
-    if not s.vast_key_ok() or s.vast_keep_instance:
+    if not s.vast_key_ok():
+        return []
+    if s.vast_keep_instance and not force:
         return []
     active = {f"video-pipeline-{j['id']}" for j in jobs.list() if j.get("state") in ("queued", "running")}
     gone = []
     c = VastClient(s.vast_api_key, s.vast_api_base)
     for inst in c.list_instances():
         label = str(inst.get("label") or "")
-        if label.startswith("video-pipeline-") and label not in active:
-            c.destroy(int(inst["id"]))
-            gone.append(int(inst["id"]))
-            jobs.add_lost(label.removeprefix("video-pipeline-"),
-                          f"The web server restarted while this GPU job was running (Render free plan sleep/redeploy), "
-                          f"so the job was lost. Its Vast instance {inst['id']} was destroyed to stop billing. "
-                          f"Start the job again.")
-            log.warning("destroyed orphan Vast instance %s (%s, %s)", inst["id"], label, reason)
+        if not label.startswith("video-pipeline-"):
+            continue
+        if not force and label in active:
+            continue
+        c.destroy(int(inst["id"]))
+        gone.append(int(inst["id"]))
+        job_id = label.removeprefix("video-pipeline-")
+        if job_id.isalnum() and job_id != "keep":
+            if force:
+                msg = f"Vast instance {inst['id']} was destroyed via /api/vast/cleanup."
+            else:
+                msg = (
+                    "The web server restarted while this GPU job was running (Render free plan sleep/redeploy), "
+                    f"so the job was lost. Its Vast instance {inst['id']} was destroyed to stop billing. "
+                    "Start the job again."
+                )
+            jobs.add_lost(job_id, msg)
+        log.warning("destroyed orphan Vast instance %s (%s, %s)", inst["id"], label, reason)
     return gone
 
 
@@ -106,7 +123,7 @@ def api_vast_status(x_admin_token: str | None = Header(None)):
 def api_vast_cleanup(x_admin_token: str | None = Header(None)):
     if not _admin(x_admin_token):
         raise HTTPException(403, "X-Admin-Token required")
-    return {"destroyed": _destroy_orphans("manual cleanup")}
+    return {"destroyed": _destroy_orphans("manual cleanup", force=True)}
 
 
 @app.get("/healthz")
@@ -133,7 +150,12 @@ def api_config():
             "preview": {"available": True, "description": "CPU storyboard render (ffmpeg), no keys needed"},
             "vast": {
                 "available": vast_err is None,
-                "mode": "existing COMFYUI_URL" if s.comfy_url_ok() else "rent a Vast.ai GPU",
+                "mode": (
+                    "existing COMFYUI_URL" if s.comfy_url_ok()
+                    else "reuse a kept Vast.ai GPU" if s.vast_keep_instance
+                    else "rent a Vast.ai GPU"
+                ),
+                "keep_instance": s.vast_keep_instance,
                 "reason": vast_err,
             },
         },
