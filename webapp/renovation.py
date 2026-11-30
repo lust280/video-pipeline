@@ -87,9 +87,9 @@ def transition_plan(brief: str, encoded: list[str], actions: list[str]) -> tuple
     if actions and len(actions) != count:
         raise ManifestError("Supply one action per transition, or leave actions empty.")
     continuity = (
-        "Photoreal renovation timelapse. Preserve the same place, camera position, framing, "
-        "doorways, windows and perspective in both references. Show the physical changes "
-        "between these two stages in order, without cuts."
+        "Photoreal renovation timelapse. Preserve the same place, doorways and windows. "
+        "Keep framing fixed during the work unless the shot explicitly calls for camera motion. "
+        "Show the physical changes between these two stages in order, without cuts."
     )
     manifest = normalize({
         "title": brief.strip()[:120],

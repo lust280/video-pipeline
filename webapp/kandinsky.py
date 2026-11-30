@@ -89,8 +89,14 @@ def _run_rental(manifest, output, settings, job_id, progress, cancelled, log, de
     candidates = []
     for offer in client.search_offers(rental):
         rank = next((i for i, (name, _) in enumerate(FAMILIES) if name in offer["gpu_name"]), None)
-        if rank is not None and rank >= minimum_rank:
-            candidates.append((rank, -float(offer.get("inet_down") or 0), offer))
+        if rank is None or rank < minimum_rank:
+            continue
+        vram = float(offer.get("gpu_ram") or 0)
+        if vram > 1000:
+            vram /= 1000
+        if rank > 0 and vram < 79:
+            continue
+        candidates.append((rank, -float(offer.get("inet_down") or 0), offer))
     candidates.sort(key=lambda candidate: candidate[:2])
     if not candidates:
         raise VastError("No compatible Kandinsky offer under the Vast price cap.")
