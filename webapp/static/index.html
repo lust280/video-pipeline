@@ -32,11 +32,28 @@
           </div>
         </div>
       </fieldset>
+      <fieldset id="kandinsky-fields" class="renovation" hidden>
+        <legend>Kandinsky reference frames</legend>
+        <p class="muted">Upload the stages in order. Each adjacent pair makes a five-second clip.</p>
+        <label for="kandinsky-count">Number of frames</label>
+        <select id="kandinsky-count">
+          <option value="2">2 frames · 5 seconds</option>
+          <option value="3">3 frames · 10 seconds</option>
+          <option value="4">4 frames · 15 seconds</option>
+          <option value="5">5 frames · 20 seconds</option>
+          <option value="6">6 frames · 25 seconds</option>
+          <option value="7">7 frames · 30 seconds</option>
+          <option value="8">8 frames · 35 seconds</option>
+          <option value="9">9 frames · 40 seconds</option>
+        </select>
+        <div id="kandinsky-inputs" class="reference-grid"></div>
+      </fieldset>
       <div class="actions">
         <fieldset class="modes">
           <legend class="sr-only">Render mode</legend>
           <label><input type="radio" name="backend" value="preview"><span>Preview (free, CPU)</span></label>
           <label><input type="radio" name="backend" value="vast" checked><span>GPU (Vast.ai)</span></label>
+          <label><input type="radio" name="backend" value="kandinsky"><span>Kandinsky transitions</span></label>
         </fieldset>
         <button id="generate" class="primary" type="submit">Generate <span aria-hidden="true">↗</span></button>
       </div>

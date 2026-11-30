@@ -12,6 +12,7 @@ import uuid
 
 from .assemble import RenderError
 from .jobs import CANCELLED, DONE, ERROR, RUNNING, Job, JobManager
+from .kandinsky import check_kandinsky, run_kandinsky
 from .preview import render_preview
 from .renovation import save_reference_frames
 from .shared_jobs import SharedJobs
@@ -40,8 +41,9 @@ class SharedJobManager(JobManager):
             self.thread.join(timeout=5)
 
     def _create(self, manifest, backend, frames=None):
-        if backend == "vast":
-            error = check_config(self._settings_fn())
+        if backend in ("vast", "kandinsky"):
+            check = check_kandinsky if backend == "kandinsky" else check_config
+            error = check(self._settings_fn())
             if error:
                 raise VastError(error)
         job = Job(id=uuid.uuid4().hex[:12], backend=backend, title=manifest["title"])
@@ -131,6 +133,9 @@ class SharedJobManager(JobManager):
             settings = self._settings_fn()
             if job.backend == "preview":
                 render_preview(manifest, output, settings, progress, publish)
+            elif job.backend == "kandinsky":
+                run_kandinsky(manifest, output, settings, job.id, progress, publish,
+                              lambda message: self._log(job, message))
             else:
                 run_vast(manifest, output, settings, job.id, progress, publish,
                          lambda message: self._log(job, message))

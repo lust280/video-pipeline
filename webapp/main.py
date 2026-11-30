@@ -14,8 +14,10 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from typing import Annotated
 
 from . import __version__
+from .kandinsky import check_kandinsky
 from .config import WEBAPP_DIR, get_settings
 from .shared_manager import SharedJobManager, create_job_manager
 from .manifest import ManifestError, default_manifest, load_and_normalize, to_director_manifest
@@ -39,6 +41,12 @@ class RenovationRequest(BaseModel):
     brief: str = Field(max_length=2500)
     duration: int
     frames: list[str] = Field(min_length=7, max_length=7)
+
+
+class KandinskyRequest(BaseModel):
+    brief: str = Field(max_length=2500)
+    frames: list[str] = Field(min_length=2, max_length=9)
+    actions: list[Annotated[str, Field(max_length=800)]] = Field(default_factory=list, max_length=8)
 
 
 class ManifestRequest(BaseModel):
@@ -162,8 +170,10 @@ def index_head():
 def api_config():
     s = get_settings()
     vast_err = check_config(s)
+    kandinsky_err = check_kandinsky(s)
     return {
         "backends": {
+            "kandinsky": {"available": kandinsky_err is None, "reason": kandinsky_err},
             "preview": {"available": True, "description": "CPU storyboard render (ffmpeg), no keys needed"},
             "vast": {
                 "available": vast_err is None,
@@ -215,6 +225,11 @@ def api_create_job(req: JobRequest):
 @app.post("/api/renovation-jobs", status_code=202)
 def api_create_renovation_job(req: RenovationRequest):
     return jobs.create_renovation(req.brief, req.duration, req.frames).public()
+
+
+@app.post("/api/kandinsky-jobs", status_code=202)
+def api_create_kandinsky_job(req: KandinskyRequest):
+    return jobs.create_transitions(req.brief, req.frames, req.actions).public()
 
 
 @app.get("/api/jobs")

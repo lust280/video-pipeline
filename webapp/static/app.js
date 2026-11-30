@@ -2,7 +2,7 @@
   const $ = (id) => document.getElementById(id);
   const form = $("composer");
   const prompt = $("prompt");
-  const modes = form.querySelector("fieldset");
+  const modes = form.querySelector(".modes");
   const generate = $("generate");
   const cancel = $("cancel");
   const stage = $("stage");
@@ -16,6 +16,9 @@
   const useReferences = $("use-references");
   const referenceFields = $("reference-fields");
   const frameInputs = [...referenceFields.querySelectorAll('input[type="file"]')];
+  const kandinskyFields = $("kandinsky-fields");
+  const kandinskyCount = $("kandinsky-count");
+  const kandinskyInputs = $("kandinsky-inputs");
   let backends;
   let busy = false;
   let jobId = null;
@@ -39,9 +42,23 @@
     });
   }
 
+  function updateKandinskyInputs() {
+    const count = Number(kandinskyCount.value);
+    while (kandinskyInputs.children.length > count) kandinskyInputs.lastElementChild.remove();
+    while (kandinskyInputs.children.length < count) {
+      const label = document.createElement("label");
+      label.textContent = `Frame ${kandinskyInputs.children.length + 1}`;
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/jpeg,image/png,image/webp";
+      label.append(input);
+      kandinskyInputs.append(label);
+    }
+  }
+
   function updateMode() {
     const backend = form.elements.backend.value;
-    const vast = backends?.vast;
+    const selected = backends?.[backend];
     const supportsReferences = backend === "vast";
     useReferences.disabled = busy || !supportsReferences;
     referenceFields.hidden = !supportsReferences || !useReferences.checked;
@@ -49,10 +66,16 @@
       input.required = !referenceFields.hidden;
     }
     $("renovation").disabled = busy;
+    $("renovation").hidden = !supportsReferences;
+    kandinskyFields.hidden = backend !== "kandinsky";
+    kandinskyFields.disabled = busy || kandinskyFields.hidden;
+    for (const input of kandinskyInputs.querySelectorAll("input")) {
+      input.required = !kandinskyFields.hidden;
+    }
     hint.textContent = backend === "preview"
       ? "Renders a storyboard on the server CPU."
-      : vast?.available === false
-        ? `GPU unavailable: ${vast.reason || "Choose Preview to continue."}`
+      : selected?.available === false
+        ? `GPU unavailable: ${selected.reason || "Choose Preview to continue."}`
         : "GPU time may be billed by Vast.ai.";
     generate.textContent = "Generate video";
     generate.disabled = busy || backends?.[backend]?.available === false;
@@ -123,7 +146,7 @@
         title.textContent = job.title || "Untitled";
         const meta = document.createElement("span");
         meta.className = "job-meta";
-        meta.textContent = `${job.backend === "vast" ? "GPU" : "Preview"} · ${job.state === "done" ? "Complete" : job.state}`;
+        meta.textContent = `${({ vast: "GPU", kandinsky: "Kandinsky", preview: "Preview" })[job.backend] || job.backend} · ${job.state === "done" ? "Complete" : job.state}`;
         description.append(title, meta);
         entry.append(description);
         item.append(entry);
@@ -156,7 +179,7 @@
 
   function encodeFrame(file) {
     if (!file || file.size > 1_000_000) {
-      throw new Error("Choose seven reference images up to 1 MB each.");
+      throw new Error("Choose a reference image up to 1 MB for each frame.");
     }
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -188,7 +211,12 @@
     setBusy(true);
     try {
       let job;
-      if (guided) {
+      if (backend === "kandinsky") {
+        status.textContent = "Preparing reference frames…";
+        const inputs = [...kandinskyInputs.querySelectorAll("input")];
+        const frames = await Promise.all(inputs.map((input) => encodeFrame(input.files[0])));
+        job = await post("/api/kandinsky-jobs", { brief: manifest, frames });
+      } else if (guided) {
         status.textContent = "Preparing reference frames…";
         const frames = await Promise.all(frameInputs.map((input) => encodeFrame(input.files[0])));
         job = await post("/api/renovation-jobs", { brief: manifest, duration: Number($("duration").value), frames });
@@ -229,6 +257,11 @@
 
   modes.addEventListener("change", updateMode);
   updateMode();
+  updateKandinskyInputs();
+  kandinskyCount.addEventListener("change", () => {
+    updateKandinskyInputs();
+    updateMode();
+  });
   api("/api/config").then((config) => {
     backends = config.backends;
     updateMode();

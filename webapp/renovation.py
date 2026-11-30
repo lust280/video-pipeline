@@ -56,11 +56,11 @@ def renovation_manifest(brief: str, duration: int) -> dict:
     })
 
 
-def reference_frames(encoded: list[str]) -> list[bytes]:
-    if len(encoded) != len(REFERENCE_LABELS):
+def reference_frames(encoded: list[str], labels: tuple[str, ...] = REFERENCE_LABELS, *, preserve_framing: bool = False) -> list[bytes]:
+    if len(encoded) != len(labels):
         raise ManifestError("Upload all seven reference frames.")
     frames = []
-    for label, value in zip(REFERENCE_LABELS, encoded, strict=True):
+    for label, value in zip(labels, encoded, strict=True):
         if len(value) > 1_400_000:
             raise ManifestError(f"{label}: image exceeds the upload limit.")
         try:
@@ -68,13 +68,41 @@ def reference_frames(encoded: list[str]) -> list[bytes]:
             with Image.open(BytesIO(data)) as image:
                 if image.format not in ("JPEG", "PNG", "WEBP") or image.width * image.height > 8_000_000:
                     raise ValueError("unsupported image")
-                frame = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), (1080, 1920))
+                resize = ImageOps.pad if preserve_framing else ImageOps.fit
+                frame = resize(ImageOps.exif_transpose(image).convert("RGB"), (1080, 1920))
                 jpeg = BytesIO()
                 frame.save(jpeg, "JPEG", quality=92)
                 frames.append(jpeg.getvalue())
         except (ValueError, OSError, binascii.Error, Image.DecompressionBombError) as exc:
             raise ManifestError(f"{label}: upload a valid JPEG, PNG or WebP image.") from exc
     return frames
+
+
+def transition_plan(brief: str, encoded: list[str], actions: list[str]) -> tuple[dict, list[bytes]]:
+    if not brief.strip():
+        raise ManifestError("Describe the renovation.")
+    if not 2 <= len(encoded) <= 9:
+        raise ManifestError("Upload between two and nine ordered reference frames.")
+    count = len(encoded) - 1
+    if actions and len(actions) != count:
+        raise ManifestError("Supply one action per transition, or leave actions empty.")
+    continuity = (
+        "Photoreal renovation timelapse. Preserve the same place, camera position, framing, "
+        "doorways, windows and perspective in both references. Show the physical changes "
+        "between these two stages in order, without cuts."
+    )
+    manifest = normalize({
+        "title": brief.strip()[:120],
+        "brief": {"prompt": brief, "aspect": "9:16", "fps": 24, "style": continuity},
+        "transition": {"type": "fade", "duration_s": 0},
+        "scenes": [
+            {"title": f"Transition {i + 1}", "duration_s": 5,
+             "prompt": f"{continuity} {brief.strip()} {actions[i].strip() if actions else ''}".strip()}
+            for i in range(count)
+        ],
+    })
+    labels = tuple(f"Frame {i + 1}" for i in range(len(encoded)))
+    return manifest, reference_frames(encoded, labels, preserve_framing=True)
 
 
 def save_reference_frames(directory: Path, frames: list[bytes]) -> None:

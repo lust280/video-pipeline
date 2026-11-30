@@ -17,7 +17,8 @@ from .assemble import RenderError
 from .config import Settings, get_settings
 from .manifest import ManifestError, load_and_normalize
 from .preview import render_preview
-from .renovation import reference_frames, renovation_manifest, save_reference_frames
+from .renovation import transition_plan, reference_frames, renovation_manifest, save_reference_frames
+from .kandinsky import check_kandinsky, run_kandinsky
 from .vast import VastError, check_config, run_vast
 
 QUEUED, RUNNING, DONE, ERROR, CANCELLED = "queued", "running", "done", "error", "cancelled"
@@ -72,7 +73,15 @@ class JobManager:
     def create_renovation(self, brief: str, duration: int, frames: list[str]) -> Job:
         return self._create(renovation_manifest(brief, duration), "vast", reference_frames(frames))
 
+    def create_transitions(self, brief: str, frames: list[str], actions: list[str]) -> Job:
+        manifest, images = transition_plan(brief, frames, actions)
+        return self._create(manifest, "kandinsky", images)
+
     def _create(self, manifest: dict, backend: str, frames: list[bytes] | None = None) -> Job:
+        if backend == "kandinsky":
+            err = check_kandinsky(self._settings_fn())
+            if err:
+                raise VastError(err)
         if backend == "vast":
             err = check_config(self._settings_fn())
             if err:
@@ -192,6 +201,8 @@ class JobManager:
             try:
                 if job.backend == "preview":
                     render_preview(manifest, out, s, progress, cancel.is_set)
+                elif job.backend == "kandinsky":
+                    run_kandinsky(manifest, out, s, job.id, progress, cancel.is_set, lambda m: self._log(job, m))
                 else:
                     run_vast(manifest, out, s, job.id, progress, cancel.is_set, lambda m: self._log(job, m))
                 job.video, job.state, job.progress, job.message = "output.mp4", DONE, 1.0, "Done"
