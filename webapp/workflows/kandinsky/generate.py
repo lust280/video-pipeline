@@ -24,7 +24,7 @@ for index, prompt in enumerate(prompts):
     pipe(
         text=prompt,
         image=[[str(job / f"reference-{index}.jpg"), str(job / f"reference-{index+1}.jpg")]],
-        sample_audio=False,
+        sample_audio=True,  # Pro Distill PiFlow requires audio; assembly strips it.
         time_length=5,
         save_path=job / f"clip-{index}.mp4",
         seed=1729 + index,
