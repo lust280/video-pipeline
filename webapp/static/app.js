@@ -17,6 +17,8 @@
   const referenceFields = $("reference-fields");
   const frameInputs = [...referenceFields.querySelectorAll('input[type="file"]')];
   let backends;
+  let seedvrAvailable = false;
+  let displayedJob = null;
   let busy = false;
   let jobId = null;
 
@@ -66,6 +68,7 @@
     progress.hidden = !value;
     cancel.hidden = !value || !jobId;
     if (!value) cancel.disabled = false;
+    $("seedvr-options").disabled = value;
     updateMode();
   }
 
@@ -75,6 +78,9 @@
   }
 
   function showVideo(job) {
+    displayedJob = job;
+    $("seedvr-options").hidden = !seedvrAvailable;
+    $("seedvr-error").hidden = true;
     player.muted = true;
     player.src = job.video_url;
     player.hidden = false;
@@ -123,7 +129,7 @@
         title.textContent = job.title || "Untitled";
         const meta = document.createElement("span");
         meta.className = "job-meta";
-        meta.textContent = `${job.backend === "vast" ? "GPU" : "Preview"} · ${job.state === "done" ? "Complete" : job.state}`;
+        meta.textContent = `${job.backend === "seedvr" ? "SeedVR2" : job.backend === "vast" ? "GPU" : "Preview"} · ${job.state === "done" ? "Complete" : job.state}`;
         description.append(title, meta);
         entry.append(description);
         item.append(entry);
@@ -182,6 +188,8 @@
     player.removeAttribute("src");
     player.load();
     download.hidden = true;
+    displayedJob = null;
+    $("seedvr-options").hidden = true;
     stageStatus.hidden = false;
     progress.textContent = "0%";
     status.textContent = "Preparing your prompt…";
@@ -200,6 +208,32 @@
       await track(job);
     } catch (err) {
       status.textContent = err.message;
+    } finally {
+      jobId = null;
+      setBusy(false);
+      loadHistory();
+    }
+  });
+
+  $("seedvr-start").addEventListener("click", async () => {
+    if (busy || !displayedJob || !seedvrAvailable) return;
+    const source = displayedJob;
+    const seedError = $("seedvr-error");
+    seedError.hidden = true;
+    setBusy(true);
+    try {
+      const job = await post(`/api/jobs/${source.id}/upscale`, {
+        width: Number($("seedvr-size").value), fps: Number($("seedvr-fps").value),
+      });
+      player.pause();
+      player.hidden = true;
+      stageStatus.hidden = false;
+      jobId = job.id;
+      cancel.hidden = false;
+      await track(job);
+    } catch (error) {
+      seedError.textContent = error.message;
+      seedError.hidden = false;
     } finally {
       jobId = null;
       setBusy(false);
@@ -231,6 +265,8 @@
   updateMode();
   api("/api/config").then((config) => {
     backends = config.backends;
+    seedvrAvailable = config.seedvr === true;
+    $("seedvr-options").hidden = !seedvrAvailable || !displayedJob;
     updateMode();
   }).catch(() => {});
   loadHistory();

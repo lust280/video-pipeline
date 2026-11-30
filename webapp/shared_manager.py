@@ -11,8 +11,11 @@ import time
 import uuid
 
 from .assemble import RenderError
+from .comfy import ComfyError
 from .jobs import CANCELLED, DONE, ERROR, RUNNING, Job, JobManager
 from .preview import render_preview
+from .seedvr import restore
+from .manifest import ManifestError
 from .renovation import save_reference_frames
 from .shared_jobs import SharedJobs
 from .shared_video import SharedVideo
@@ -50,6 +53,15 @@ class SharedJobManager(JobManager):
         ]}
         self.queue.enqueue(job.id, payload, asdict(job))
         return job
+
+    def create_upscale(self, source_id, width, fps):
+        source = self.queue.get(source_id)
+        if not source or source["state"] != DONE or source["video_key"] != self.videos.key(source_id):
+            raise ManifestError("Choose a completed video from your history.")
+        title = source["status"]["title"]
+        manifest = {"title": f"{title[:100]} · SeedVR2", "source_id": source_id,
+                    "width": width, "fps": fps}
+        return self._create(manifest, "seedvr")
 
     @staticmethod
     def _job(row):
@@ -129,7 +141,13 @@ class SharedJobManager(JobManager):
                 save_reference_frames(folder, [base64.b64decode(frame) for frame in frames])
                 manifest["reference_count"] = len(frames)
             settings = self._settings_fn()
-            if job.backend == "preview":
+            if job.backend == "seedvr":
+                source = folder / "source.mp4"
+                self.videos.client.download_file(self.videos.bucket,
+                                                 self.videos.key(manifest["source_id"]), str(source))
+                job.duration_s = restore(source, output, settings, job.id, manifest["width"],
+                                         manifest["fps"], progress, publish)
+            elif job.backend == "preview":
                 render_preview(manifest, output, settings, progress, publish)
             else:
                 run_vast(manifest, output, settings, job.id, progress, publish,
@@ -140,7 +158,8 @@ class SharedJobManager(JobManager):
             publish(True)
             video_key = self.videos.save(job.id, output)
             job.state, job.message, job.progress = DONE, "Done", 1.0
-            job.duration_s = manifest["brief"]["length_s"]
+            if job.backend != "seedvr":
+                job.duration_s = manifest["brief"]["length_s"]
         except Exception as exc:
             if self.stopping.is_set():
                 job.state, job.message, job.error = ERROR, "Interrupted", "The render worker shut down."
@@ -148,7 +167,7 @@ class SharedJobManager(JobManager):
                 job.state, job.message = CANCELLED, "Cancelled"
             else:
                 job.state, job.message = ERROR, "Failed"
-                job.error = str(exc) if isinstance(exc, (RenderError, VastError)) else "The video job failed on the server."
+                job.error = str(exc) if isinstance(exc, (RenderError, VastError, ComfyError)) else "The video job failed on the server."
                 log.exception("Video job %s failed", job.id)
         job.finished = time.time()
         worker.finish(job.id, job.state, asdict(job), video_key)

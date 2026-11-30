@@ -116,3 +116,11 @@ Or point Claude Code / Codex / Cursor at this folder (the skills are plain `SKIL
 ## Credits and licence
 
 Upstream: [mojomast/open-higgsfield-skills](https://github.com/mojomast/open-higgsfield-skills), (c) 2026 Kyle Durepos, MIT - see `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.md`. Model weights are not included and carry their own licences. Bundled fonts: DejaVu (free licence, `webapp/assets/fonts/LICENSE-DejaVu.txt`).
+
+### SeedVR2 for finished portrait videos
+
+Use a running Vast worker with a ComfyUI build that provides the native SeedVR2 nodes. On that worker, run `bash scripts/setup-seedvr2.sh /path/to/ComfyUI` and start or restart ComfyUI when it is idle. The script provisions the native 3B INT8 model and the VideoHelperSuite and RIFE nodes. The Render worker needs FFmpeg and ffprobe.
+
+After provisioning, set `COMFY_SEEDVR2_ENABLED=1` on the application. Open a completed 9:16 video from history, select the resolution and frame rate, and choose **Upscale this video**. The worker uses the existing ComfyUI endpoint or kept Vast instance. The original remains in history beside the new export. The 4K option checks for at least 40 GiB of VRAM. A separate GPU is never rented by the upscale job.
+
+SeedVR2 restores short frame groups to limit memory use. RIFE interpolates frames before conversion to the selected rate. Processing uses FFV1 intermediates and one H.264 CRF 17 export.

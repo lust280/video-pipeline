@@ -58,6 +58,17 @@
         <button id="cancel" type="button" hidden>Cancel</button>
         <a id="download" class="button primary" download hidden>Download MP4</a>
       </div>
+      <fieldset id="seedvr-options" hidden>
+        <legend>SeedVR2 upscale</legend>
+        <label>Resolution <select id="seedvr-size">
+          <option value="1080">1080 × 1920</option><option value="2160">2160 × 3840</option>
+        </select></label>
+        <label>Frame rate <select id="seedvr-fps">
+          <option value="30">30 fps</option><option value="60">60 fps</option>
+        </select></label>
+        <button id="seedvr-start" type="button">Upscale this video</button>
+        <p id="seedvr-error" class="error" role="alert" hidden></p>
+      </fieldset>
     </section>
     <section class="history" aria-labelledby="history-title">
       <h2 id="history-title">Past generations</h2>

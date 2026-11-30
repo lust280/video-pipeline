@@ -7,7 +7,9 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
 import threading
+from typing import Literal
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
@@ -39,6 +41,11 @@ class RenovationRequest(BaseModel):
     brief: str = Field(max_length=2500)
     duration: int
     frames: list[str] = Field(min_length=7, max_length=7)
+
+
+class UpscaleRequest(BaseModel):
+    width: Literal[1080, 2160] = 1080
+    fps: Literal[30, 60] = 30
 
 
 class ManifestRequest(BaseModel):
@@ -158,11 +165,18 @@ def index_head():
     return Response(status_code=200)
 
 
+def seedvr_enabled(settings):
+    return (os.environ.get("COMFY_SEEDVR2_ENABLED") == "1"
+            and isinstance(jobs, SharedJobManager)
+            and (settings.comfy_url_ok() or settings.vast_key_ok()))
+
+
 @app.get("/api/config")
 def api_config():
     s = get_settings()
     vast_err = check_config(s)
     return {
+        "seedvr": seedvr_enabled(s),
         "backends": {
             "preview": {"available": True, "description": "CPU storyboard render (ffmpeg), no keys needed"},
             "vast": {
@@ -215,6 +229,13 @@ def api_create_job(req: JobRequest):
 @app.post("/api/renovation-jobs", status_code=202)
 def api_create_renovation_job(req: RenovationRequest):
     return jobs.create_renovation(req.brief, req.duration, req.frames).public()
+
+
+@app.post("/api/jobs/{job_id}/upscale", status_code=202)
+def api_upscale_job(job_id: str, req: UpscaleRequest):
+    if not seedvr_enabled(get_settings()):
+        raise HTTPException(503, "SeedVR2 requires a provisioned ComfyUI worker.")
+    return jobs.create_upscale(job_id, req.width, req.fps).public()
 
 
 @app.get("/api/jobs")
