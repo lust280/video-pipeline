@@ -4,6 +4,7 @@ export PYTHONUNBUFFERED=1
 export KANDINSKY_HOME=/workspace/kandinsky-cache
 export UV_CACHE_DIR=/workspace/uv-cache
 export HF_XET_HIGH_PERFORMANCE=1
+export HF_HUB_DOWNLOAD_TIMEOUT=180
 export PIP_BREAK_SYSTEM_PACKAGES=1
 repo=/workspace/kandinsky-6
 revision=73b892b730885e02ab58fbf7fc5cb10b78e1e3da
@@ -23,6 +24,13 @@ if [ ! -f "$repo/.venv/bin/kandy" ]; then
 fi
 cd "$repo"
 echo 'KANDINSKY Downloading model weights'
-.venv/bin/kandy download pro-distill
+for attempt in 1 2 3; do
+  if .venv/bin/kandy download pro-distill; then
+    break
+  fi
+  if [ "$attempt" = 3 ]; then exit 1; fi
+  echo "KANDINSKY Retrying download from the existing cache"
+  sleep "$((attempt * 15))"
+done
 echo 'KANDINSKY Loading model'
 .venv/bin/python "$job/generate.py" "$job" "$device"
