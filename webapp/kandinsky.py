@@ -102,16 +102,20 @@ def _run_rental(manifest, output, settings, job_id, progress, cancelled, log, de
     rented_at = None
     offer = None
     out_of_memory = False
+    worker_error = None
 
     def report(line):
-        nonlocal out_of_memory
+        nonlocal out_of_memory, worker_error
         if line.startswith("KANDINSKY "):
             message = line.removeprefix("KANDINSKY ")
             log(message)
             match = re.fullmatch(r"Generating clip (\d+)/\d+", message)
             fraction = 0.2 + 0.7 * (int(match[1]) - 1) / len(prompts) if match else 0.12
             progress(fraction, message)
-        elif "out of memory" in line.lower():
+        elif re.match(r"^(?:[\w.]+(?:Error|Exception)|error):", line):
+            # The worker does not need external account or service credentials.
+            worker_error = re.sub(r"https?://\S+", "[URL]", line)[:280]
+        if "out of memory" in line.lower():
             out_of_memory = True
             log("Kandinsky reported an out-of-memory error.")
 
@@ -167,6 +171,8 @@ def _run_rental(manifest, output, settings, job_id, progress, cancelled, log, de
             if status and out_of_memory:
                 raise KandinskyMemoryError(rank)
             if status:
+                if worker_error:
+                    log(f"Worker error: {worker_error}")
                 raise VastError("Kandinsky worker failed while preparing or rendering the transition.")
             for i in range(len(prompts)):
                 with (folder / f"clip-{i}.mp4").open("wb") as target:
