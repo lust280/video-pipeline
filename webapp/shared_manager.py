@@ -18,7 +18,7 @@ from .seedvr import restore
 from .manifest import ManifestError
 from .renovation import save_reference_frames
 from .shared_jobs import SharedJobs
-from .shared_video import SharedVideo
+from .shared_video import SharedSeedVRChunks, SharedVideo
 from .vast import VastError, check_config, run_vast
 
 log = logging.getLogger(__name__)
@@ -146,7 +146,8 @@ class SharedJobManager(JobManager):
                 self.videos.client.download_file(self.videos.bucket,
                                                  self.videos.key(manifest["source_id"]), str(source))
                 job.duration_s = restore(source, output, settings, job.id, manifest["width"],
-                                         manifest["fps"], progress, publish)
+                                         manifest["fps"], progress, publish,
+                                         storage=SharedSeedVRChunks(self.videos))
             elif job.backend == "preview":
                 render_preview(manifest, output, settings, progress, publish)
             else:
@@ -171,7 +172,8 @@ class SharedJobManager(JobManager):
                 log.exception("Video job %s failed", job.id)
         job.finished = time.time()
         worker.finish(job.id, job.state, asdict(job), video_key)
-        shutil.rmtree(folder, ignore_errors=True)
+        if job.backend != "seedvr" or job.state == DONE:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def create_job_manager():

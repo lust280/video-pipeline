@@ -33,3 +33,29 @@ class SharedVideo:
         if download:
             params["ResponseContentDisposition"] = f'attachment; filename="video-pipeline-{job_id}.mp4"'
         return self.client.generate_presigned_url("get_object", Params=params, ExpiresIn=900)
+
+
+class SharedSeedVRChunks:
+    """Persist validated lossless checkpoints under a content-addressed plan."""
+
+    def __init__(self, videos: SharedVideo):
+        self.videos = videos
+
+    @staticmethod
+    def key(plan_id, index):
+        return f"video-studio/seedvr-checkpoints/{plan_id}/{index}.mkv"
+
+    def load(self, plan_id, index, destination):
+        from botocore.exceptions import ClientError
+
+        try:
+            self.videos.client.download_file(self.videos.bucket, self.key(plan_id, index), str(destination))
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
+        return True
+
+    def save(self, plan_id, index, source):
+        self.videos.client.upload_file(str(source), self.videos.bucket, self.key(plan_id, index),
+                                       ExtraArgs={"ContentType": "video/x-matroska"})
