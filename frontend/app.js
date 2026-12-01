@@ -126,6 +126,7 @@ color.addEventListener('change', applyTheme);
 applyTheme();
 
 function setMenu(open) {
+  if ($('shell').classList.contains('guest')) open = false;
   $('shell').classList.toggle('menu-open', open);
   $('scrim').hidden = !open || desktop.matches;
   $('menu-button').setAttribute('aria-expanded', String(open));
@@ -1771,8 +1772,9 @@ function renderAccount() {
   renderSideProfile();
   $('sign-in').hidden = Boolean(user);
   $('composer-wrap').hidden = !user;
-  $('menu-button').hidden = false;
+  $('menu-button').hidden = !user;
   $('shell').classList.toggle('guest', !user);
+  if (!user) setMenu(false);
   $('login-button').hidden = Boolean(user);
   $('account-user').hidden = !user;
   if (user) {
