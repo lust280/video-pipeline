@@ -674,14 +674,23 @@ async def api_generate(request: Request) -> Any:
         return await asyncio.shield(existing[1])
     task = asyncio.ensure_future(_generate_impl(uid, body))
     _GENERATE_REQUESTS[key] = (now, task)
-    try:
-        result = await asyncio.shield(task)
-    except BaseException:
-        _GENERATE_REQUESTS.pop(key, None)
-        raise
-    if isinstance(result, JSONResponse) and result.status_code >= 400:
-        _GENERATE_REQUESTS.pop(key, None)
-    return result
+
+    def _drop_unusable(done: asyncio.Future) -> None:
+        # A client disconnect cancels this request, not the shielded job. Drop the cache only
+        # when that job itself is finished and cannot be reused, so a retry joins it instead
+        # of debiting and starting a second one.
+        current = _GENERATE_REQUESTS.get(key)
+        if not current or current[1] is not done:
+            return
+        if done.cancelled() or done.exception() is not None:
+            _GENERATE_REQUESTS.pop(key, None)
+            return
+        outcome = done.result()
+        if isinstance(outcome, JSONResponse) and outcome.status_code >= 400:
+            _GENERATE_REQUESTS.pop(key, None)
+
+    task.add_done_callback(_drop_unusable)
+    return await asyncio.shield(task)
 
 
 async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
