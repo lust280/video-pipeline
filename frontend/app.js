@@ -254,6 +254,29 @@ function guestChats() {
   if (Array.isArray(saved)) rows.push(...saved);
   return rows;
 }
+function mergeChatCopies(serverChats, localChats) {
+  const chats = (serverChats || []).map(chat => ({...chat, items: [...(chat.items || [])]}));
+  const byId = new Map(chats.filter(chat => chat.id).map(chat => [chat.id, chat]));
+  for (const chat of localChats || []) {
+    if (!chat?.id) continue;
+    const current = byId.get(chat.id);
+    if (!current) {
+      const copy = {...chat, items: [...(chat.items || [])]};
+      chats.push(copy);
+      byId.set(chat.id, copy);
+      continue;
+    }
+    const have = new Set((current.items || []).map(item => item.id));
+    for (const item of chat.items || []) {
+      if (item?.id && !have.has(item.id)) {
+        current.items.push(item);
+        have.add(item.id);
+      }
+    }
+    if (!current.title && chat.title) current.title = chat.title;
+  }
+  return chats;
+}
 function mergeLiveChats(serverChats, localChats) {
   const live = new Set();
   for (const [id, status] of activeJobs) {
@@ -301,11 +324,7 @@ async function loadWorkspace() {
       remote = await migrateWorkspace({chats: mine, drafts: deviceDrafts});
       imported = true;
     } catch {
-      chats = Array.isArray(remote.chats) ? remote.chats.slice() : [];
-      const known = new Set(chats.map(chat => chat.id));
-      for (const chat of mine) {
-        if (chat?.id && !known.has(chat.id)) chats.push(chat);
-      }
+      chats = mergeChatCopies(remote.chats, mine);
       drafts = {...(remote.drafts || {}), ...deviceDrafts};
       workspaceUpdatedAt = remote.updatedAt || null;
       write(userKey(CHAT_KEY), chats);
