@@ -312,3 +312,5 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .gallery input[type="checkbox"] { width: 20px; height: 20px; margin: 4px; accent-color: var(--ink); }
 .source-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px; }
 .source-selection small { flex-basis: 100%; }
+.shell.guest { grid-template-columns: minmax(0, 1fr); }
+.shell.guest #sidebar, .shell.guest #scrim { display: none; }

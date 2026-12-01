@@ -563,9 +563,9 @@ function generationCard(status, id) {
 
 function renderThread() {
   const thread = $('thread');
-  const chat = currentChat();
+  const chat = session.user ? currentChat() : null;
   renderSource();
-  $('welcome').hidden = Boolean(chat?.items.length);
+  $('welcome').hidden = !session.user || Boolean(chat?.items.length);
   thread.replaceChildren();
   if (chat) {
     const overview = node('nav', 'project-overview');
@@ -709,6 +709,7 @@ async function track(id) {
   }
 }
 async function send(prompt, seconds, image, target = chatId, mode = selectedMode, source = null) {
+  if (!session.user) throw new Error('Войди через Google, чтобы создать видео.');
   let chat = chats.find(row => row.id === target);
   let generationPrompt = prompt;
   if (source && chat) {
@@ -1045,6 +1046,10 @@ function creditsLabel(count, unlimited) {
 }
 function renderAccount() {
   const user = session.user;
+  $('sign-in').hidden = Boolean(user);
+  $('composer-wrap').hidden = !user;
+  $('menu-button').hidden = !user;
+  $('shell').classList.toggle('guest', !user);
   $('login-button').hidden = Boolean(user);
   $('account-user').hidden = !user;
   if (user) {
@@ -1102,8 +1107,7 @@ $('logout-button').onclick = async () => {
     await logout();
     session = {user: null, credits: 0, unlimited: false, packs: session.packs || []};
     renderAccount();
-    await refreshVideos();
-    announce('Ты вышел из аккаунта.');
+    location.assign('/');
   } catch (error) { announce(error.message); }
 };
 $('account-user').onclick = () => $('settings').showModal();
@@ -1112,6 +1116,10 @@ async function initialize() {
   setDurationChip();
   setMode(selectedMode);
   await refreshSession();
+  if (!session.user) {
+    renderThread();
+    return;
+  }
   if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
   if (new URLSearchParams(location.search).get('credits') === 'cancel') announce('Оплата отменена.');
   try { await refreshVideos(); } catch (error) { announce(error.message); }
