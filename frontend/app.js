@@ -64,6 +64,16 @@ if (window.visualViewport) {
 document.addEventListener('focusin', () => setTimeout(syncViewport, 50));
 const color = matchMedia('(prefers-color-scheme: dark)');
 const activeJobs = new Map();
+// Counts a billed request that has not yet been stored in the chat. GPU wake can take
+// minutes before track() records the job, and a reload in that window drops it.
+let requestsInFlight = 0;
+function generationBusy() {
+  if (requestsInFlight > 0) return true;
+  for (const status of activeJobs.values()) {
+    if (status && status._tracking && !status.error && !status.canceled) return true;
+  }
+  return false;
+}
 let videos = new Map();
 let chats = [];
 if (!Array.isArray(chats)) chats = [];
@@ -1121,9 +1131,11 @@ function isUnknownJobError(error) {
 
 async function retryItem(item, target = chatId) {
   if (!item) return;
+  if (item.mode === 'enhance' && !item.previousId) throw new Error('Не найден исходный ролик для улучшения.');
+  requestsInFlight += 1;
+  try {
   announce('Отправляю ещё раз…');
   const previous = item.id;
-  if (item.mode === 'enhance' && !item.previousId) throw new Error('Не найден исходный ролик для улучшения.');
   const result = item.mode === 'enhance'
     ? await enhanceVideo(item.previousId, {
         upscale: item.upscale !== false,
@@ -1141,6 +1153,9 @@ async function retryItem(item, target = chatId) {
   if (previous) activeJobs.delete(previous);
   renderThread();
   track(result.id);
+  } finally {
+    requestsInFlight -= 1;
+  }
 }
 
 async function track(id) {
@@ -1230,6 +1245,8 @@ async function track(id) {
 
 async function send(prompt, seconds, image, target = chatId, mode = selectedMode, source = null) {
   if (!session.user) throw new Error('Войди через Google, чтобы создать видео.');
+  requestsInFlight += 1;
+  try {
   let chat = chats.find(row => row.id === target);
   let generationPrompt = prompt;
   if (source && chat) {
@@ -1256,6 +1273,9 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
   if (chatId === target) { setAttachment(null); showChat(chat.id); }
   else renderChats();
   track(result.id);
+  } finally {
+    requestsInFlight -= 1;
+  }
 }
 function showGenerationError(error) {
   if (error.status !== 402 || !session.user) {
@@ -1476,6 +1496,8 @@ $('enhance-confirm').onclick = () => {
     });
 };
 async function startEnhance(video, upscale, smooth) {
+  requestsInFlight += 1;
+  try {
   const result = await enhanceVideo(video.id, {upscale, interpolate: smooth, onWaking: text => announce(text)});
   if (Number.isFinite(result.credits)) {
     session.credits = result.credits;
@@ -1498,6 +1520,9 @@ async function startEnhance(video, upscale, smooth) {
   saveChats();
   showChat(chat.id);
   track(result.id);
+  } finally {
+    requestsInFlight -= 1;
+  }
 }
 $('remove-attachment').onclick = () => setAttachment(null);
 $('photo').onchange = async () => {
@@ -1939,7 +1964,7 @@ const BUILD = new URL(import.meta.url).searchParams.get('v') || '';
 let updateNoticed = false;
 function applyUpdate() {
   if (updateNoticed) return;
-  if (activeJobs.size) {
+  if (generationBusy()) {
     updateNoticed = true;
     const bar = node('div', 'update-bar');
     bar.setAttribute('role', 'status');
