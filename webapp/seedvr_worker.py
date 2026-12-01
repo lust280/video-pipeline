@@ -5,8 +5,10 @@ from pathlib import Path
 import socket
 import subprocess
 import tempfile
+import time
 
 from .assemble import RenderError
+from .comfy import ComfyClient
 from .vast import VastClient
 
 
@@ -41,7 +43,8 @@ def seedvr_endpoint(settings, cancelled):
             raise RenderError("The render worker needs OpenSSH to reach SeedVR2.") from exc
         public_key = key.with_suffix(".pub").read_text().strip()
         vast._call("POST", f"/instances/{instance_id}/ssh/", json={"ssh_key": public_key})
-        for host, port in endpoints:
+        # Vast can take a few seconds to propagate a newly attached SSH key.
+        for host, port in endpoints * 6:
             if cancelled():
                 raise RenderError("cancelled")
             if not host or not port:
@@ -57,11 +60,17 @@ def seedvr_endpoint(settings, cancelled):
             ]
             tunnel = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                try:
-                    tunnel.wait(timeout=9)
-                except subprocess.TimeoutExpired:
-                    yield f"http://127.0.0.1:{local_port}"
-                    return
+                url = f"http://127.0.0.1:{local_port}"
+                comfy = ComfyClient(url, settings.comfyui_token, settings.comfy_verify_tls)
+                for _ in range(7):
+                    if cancelled():
+                        raise RenderError("cancelled")
+                    if tunnel.poll() is not None:
+                        break
+                    if comfy.ready():
+                        yield url
+                        return
+                    time.sleep(1)
             finally:
                 if tunnel.poll() is None:
                     tunnel.terminate()
@@ -70,4 +79,5 @@ def seedvr_endpoint(settings, cancelled):
                     except subprocess.TimeoutExpired:
                         tunnel.kill()
                         tunnel.wait()
+            time.sleep(2)
         raise RenderError("Could not reach the existing SeedVR2 worker through SSH.")
