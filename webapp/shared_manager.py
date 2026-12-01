@@ -15,8 +15,9 @@ from .comfy import ComfyError
 from .jobs import CANCELLED, DONE, ERROR, RUNNING, Job, JobManager
 from .preview import render_preview
 from .seedvr import restore
+from .seedvr_worker import seedvr_endpoint
 from .manifest import ManifestError
-from .renovation import save_reference_frames
+from .renovation import fixed_camera_manifest, reference_frames, save_reference_frames
 from .shared_jobs import SharedJobs
 from .shared_video import SharedSeedVRChunks, SharedVideo
 from .vast import VastError, check_config, run_vast
@@ -53,6 +54,13 @@ class SharedJobManager(JobManager):
         ]}
         self.queue.enqueue(job.id, payload, asdict(job))
         return job
+
+    def create_fixed_camera(self, brief, actions, frames, width):
+        manifest = fixed_camera_manifest(brief, actions)
+        if width:
+            manifest["finish_width"] = width
+        labels = tuple(f"Frame {i}" for i in range(1, 6))
+        return self._create(manifest, "vast", reference_frames(frames, labels))
 
     def create_upscale(self, source_id, width, fps):
         source = self.queue.get(source_id)
@@ -151,15 +159,30 @@ class SharedJobManager(JobManager):
             elif job.backend == "preview":
                 render_preview(manifest, output, settings, progress, publish)
             else:
-                run_vast(manifest, output, settings, job.id, progress, publish,
-                         lambda message: self._log(job, message))
+                width = manifest.get("finish_width")
+                if width:
+                    base = folder / "generated.mp4"
+                    started = time.monotonic()
+                    run_vast(manifest, base, settings, job.id, lambda p, m: progress(p * .55, m),
+                             publish, lambda message: self._log(job, message))
+                    self._log(job, f"LTX generation and assembly: {time.monotonic() - started:.1f} s")
+                    started = time.monotonic()
+                    with seedvr_endpoint(settings, publish) as endpoint:
+                        job.duration_s = restore(base, output, settings, job.id, width, 24,
+                                                 lambda p, m: progress(.55 + .44 * p, m), publish,
+                                                 storage=SharedSeedVRChunks(self.videos),
+                                                 chunk_size=25, overlap=8, endpoint=endpoint)
+                    self._log(job, f"SeedVR2 and export: {time.monotonic() - started:.1f} s")
+                else:
+                    run_vast(manifest, output, settings, job.id, progress, publish,
+                             lambda message: self._log(job, message))
             if publish(True):
                 raise RenderError("cancelled")
             job.message = "Saving MP4"
             publish(True)
             video_key = self.videos.save(job.id, output)
             job.state, job.message, job.progress = DONE, "Done", 1.0
-            if job.backend != "seedvr":
+            if job.backend != "seedvr" and not manifest.get("finish_width"):
                 job.duration_s = manifest["brief"]["length_s"]
         except Exception as exc:
             if self.stopping.is_set():

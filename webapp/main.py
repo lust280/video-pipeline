@@ -43,6 +43,13 @@ class RenovationRequest(BaseModel):
     frames: list[str] = Field(min_length=7, max_length=7)
 
 
+class FixedCameraRequest(BaseModel):
+    brief: str = Field(max_length=2500)
+    actions: list[str] = Field(min_length=4, max_length=4)
+    frames: list[str] = Field(min_length=5, max_length=5)
+    width: Literal[1080, 2160] | None = None
+
+
 class UpscaleRequest(BaseModel):
     width: Literal[1080, 2160] = 1080
     fps: Literal[30, 60] = 30
@@ -229,6 +236,15 @@ def api_create_job(req: JobRequest):
 @app.post("/api/renovation-jobs", status_code=202)
 def api_create_renovation_job(req: RenovationRequest):
     return jobs.create_renovation(req.brief, req.duration, req.frames).public()
+
+
+@app.post("/api/fixed-camera-jobs", status_code=202)
+def api_create_fixed_camera_job(req: FixedCameraRequest):
+    if not isinstance(jobs, SharedJobManager):
+        raise HTTPException(503, "Fixed-camera jobs require the shared video worker.")
+    if req.width and not seedvr_enabled(get_settings()):
+        raise HTTPException(503, "SeedVR2 requires a provisioned ComfyUI worker.")
+    return jobs.create_fixed_camera(req.brief, req.actions, req.frames, req.width).public()
 
 
 @app.post("/api/jobs/{job_id}/upscale", status_code=202)

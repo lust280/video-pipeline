@@ -16,6 +16,9 @@
   const useReferences = $("use-references");
   const referenceFields = $("reference-fields");
   const frameInputs = [...referenceFields.querySelectorAll('input[type="file"]')];
+  const fixedCamera = $("fixed-camera");
+  const fixedFields = $("fixed-camera-fields");
+  const fixedInputs = [...fixedFields.querySelectorAll('input[type="file"]')];
   let backends;
   let seedvrAvailable = false;
   let displayedJob = null;
@@ -45,8 +48,18 @@
     const backend = form.elements.backend.value;
     const vast = backends?.vast;
     const supportsReferences = backend === "vast";
-    useReferences.disabled = busy || !supportsReferences;
-    referenceFields.hidden = !supportsReferences || !useReferences.checked;
+    const fixed = supportsReferences && fixedCamera.checked;
+    $("fixed-camera-options").hidden = !supportsReferences;
+    fixedCamera.disabled = busy;
+    fixedFields.hidden = !fixed;
+    $("fixed-finish").disabled = busy || !seedvrAvailable;
+    $("fixed-actions").required = fixed;
+    for (const input of fixedInputs) {
+      input.required = fixed;
+      input.disabled = busy || !fixed;
+    }
+    useReferences.disabled = busy || !supportsReferences || fixed;
+    referenceFields.hidden = !supportsReferences || !useReferences.checked || fixed;
     for (const input of frameInputs) {
       input.required = !referenceFields.hidden;
     }
@@ -159,10 +172,11 @@
   }
 
   useReferences.addEventListener("change", updateMode);
+  fixedCamera.addEventListener("change", updateMode);
 
   function encodeFrame(file) {
     if (!file || file.size > 1_000_000) {
-      throw new Error("Choose seven reference images up to 1 MB each.");
+      throw new Error("Choose reference images up to 1 MB each.");
     }
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -182,6 +196,7 @@
       return;
     }
     const backend = form.elements.backend.value;
+    const fixed = backend === "vast" && fixedCamera.checked;
     const guided = backend === "vast" && useReferences.checked;
     showError("");
     player.hidden = true;
@@ -196,7 +211,12 @@
     setBusy(true);
     try {
       let job;
-      if (guided) {
+      if (fixed) {
+        const frames = await Promise.all(fixedInputs.map((input) => encodeFrame(input.files[0])));
+        const actions = $("fixed-actions").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        const width = seedvrAvailable && $("fixed-finish").checked ? Number($("fixed-resolution").value) : null;
+        job = await post("/api/fixed-camera-jobs", { brief: manifest, actions, frames, width });
+      } else if (guided) {
         status.textContent = "Preparing reference frames…";
         const frames = await Promise.all(frameInputs.map((input) => encodeFrame(input.files[0])));
         job = await post("/api/renovation-jobs", { brief: manifest, duration: Number($("duration").value), frames });

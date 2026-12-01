@@ -6,6 +6,7 @@ from fractions import Fraction
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -60,8 +61,10 @@ def graph_for(input_file, output_prefix, width, multiplier, rate, info):
     return graph
 
 
-def get_comfy(settings, cancelled=None):
-    url = settings.comfyui_url if settings.comfy_url_ok() else None
+def get_comfy(settings, cancelled=None, endpoint=None):
+    url = endpoint or os.environ.get("SEEDVR_COMFYUI_URL")
+    if not url and settings.comfy_url_ok():
+        url = settings.comfyui_url
     if not url and settings.vast_key_ok():
         vast = VastClient(settings.vast_api_key, settings.vast_api_base)
         instance = find_reusable_instance(vast.list_instances())
@@ -210,7 +213,7 @@ def render_chunk(comfy, info, work, name, index, width, rate, mult, size,
 
 
 def restore(source, output, settings, job_id, width, fps, progress, cancelled,
-            *, storage=None, chunk_size=None, overlap=8):
+            *, storage=None, chunk_size=None, overlap=8, endpoint=None):
     rate, frame_count = probe(source)
     mult = max(1, math.ceil(Fraction(fps) / rate))
     intermediate_rate = rate * mult
@@ -236,7 +239,7 @@ def restore(source, output, settings, job_id, width, fps, progress, cancelled,
         if chunk is None:
             if comfy is None:
                 progress(0.03, "Checking SeedVR2 and RIFE on the existing GPU")
-                comfy = get_comfy(settings, cancelled)
+                comfy = get_comfy(settings, cancelled, endpoint) if endpoint else get_comfy(settings, cancelled)
                 if width == 2160:
                     devices = comfy._get("/system_stats").json().get("devices", [])
                     if not any(d.get("type") == "cuda" and d.get("vram_total", 0) >= 40 * 1024**3 for d in devices):

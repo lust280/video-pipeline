@@ -56,11 +56,28 @@ def renovation_manifest(brief: str, duration: int) -> dict:
     })
 
 
-def reference_frames(encoded: list[str]) -> list[bytes]:
-    if len(encoded) != len(REFERENCE_LABELS):
-        raise ManifestError("Upload all seven reference frames.")
+def fixed_camera_manifest(brief: str, actions: list[str]) -> dict:
+    if not brief.strip() or len(actions) != 4 or any(not action.strip() for action in actions):
+        raise ManifestError("Describe four consecutive renovation stages.")
+    plan = normalize({
+        "title": brief.strip()[:120],
+        "brief": {"prompt": brief, "aspect": "9:16", "fps": 24,
+                  "style": "Locked tripod. Identical framing, lighting and background. Subtle local motion."},
+        "transition": {"duration_s": 0},
+        "scenes": [{"title": f"Stage {i}", "duration_s": 2,
+                    "prompt": f"{action} Maintain completed work and all permanent architecture. {brief}"}
+                   for i, action in enumerate(actions, 1)],
+    })
+    plan["fixed_camera"] = True
+    plan["existing_gpu_only"] = True
+    return plan
+
+
+def reference_frames(encoded: list[str], labels=REFERENCE_LABELS) -> list[bytes]:
+    if len(encoded) != len(labels):
+        raise ManifestError(f"Upload all {len(labels)} reference frames.")
     frames = []
-    for label, value in zip(REFERENCE_LABELS, encoded, strict=True):
+    for label, value in zip(labels, encoded, strict=True):
         if len(value) > 1_400_000:
             raise ManifestError(f"{label}: image exceeds the upload limit.")
         try:

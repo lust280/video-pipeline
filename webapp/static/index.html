@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Video Studio</title>
-  <link rel="stylesheet" href="/static/style.css?v=one-step-audio">
-  <script src="/static/app.js?v=one-step-audio" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=fixed-camera">
+  <script src="/static/app.js?v=fixed-camera" defer></script>
 </head>
 <body>
   <header class="site-header"><span class="brand-icon" aria-hidden="true">▶</span> Video Studio</header>
@@ -30,6 +30,25 @@
           <label>6. Island installed<input type="file" accept="image/jpeg,image/png,image/webp"></label>
           <label>7. Finished kitchen<input type="file" accept="image/jpeg,image/png,image/webp"></label>
           </div>
+        </div>
+      </fieldset>
+      <fieldset id="fixed-camera-options" hidden>
+        <legend>Fixed-camera assembly</legend>
+        <label><input id="fixed-camera" type="checkbox"> Use four stages from one camera position</label>
+        <div id="fixed-camera-fields" hidden>
+          <p class="muted">Upload five aligned images. The fifth is the finished master frame.</p>
+          <div class="reference-grid">
+            <label>Before<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label>Stage 1 result<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label>Stage 2 result<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label>Stage 3 result<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label>Finished master<input type="file" accept="image/jpeg,image/png,image/webp"></label>
+          </div>
+          <label>Actions, one stage per line<textarea id="fixed-actions" rows="4"></textarea></label>
+          <label><input id="fixed-finish" type="checkbox"> Finish automatically with SeedVR2</label>
+          <label>Output <select id="fixed-resolution">
+            <option value="1080">Full HD</option><option value="2160">4K</option>
+          </select></label>
         </div>
       </fieldset>
       <div class="actions">

@@ -28,6 +28,7 @@ from .assemble import RenderError, cleanup, extract_last_frame, join_clips, join
 from .chain import I2V_NODES, NEGATIVE_PROMPT, scene_prompt
 from .comfy import ComfyClient, ComfyError, load_workflow, missing_models, set_inputs
 from .config import REPO_ROOT, Settings, is_placeholder
+from .fixed_camera import fixed_camera_clip
 from .manifest import ASPECT_SIZE
 from .preview import find_ffmpeg
 from .renovation import condition_workflow
@@ -313,7 +314,15 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             log(f"Using existing ComfyUI server {url}")
         else:
             vast = VastClient(s.vast_api_key, s.vast_api_base)
-            if s.vast_keep_instance:
+            if manifest.get("existing_gpu_only"):
+                existing = find_reusable_instance([i for i in vast.list_instances()
+                                                    if i.get("actual_status") == "running"])
+                url = comfy_url_from_instance(existing, s.comfy_scheme) if existing else None
+                if not url:
+                    raise VastError("The fixed-camera profile requires an existing running GPU.")
+                # This job borrows the worker and does not own its lifecycle.
+                vast = None
+            elif s.vast_keep_instance:
                 existing = find_reusable_instance(vast.list_instances())
                 if existing:
                     instance_id = int(existing["id"])
@@ -324,7 +333,7 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
                     if not url:
                         url = wait_for_instance_url(vast, instance_id, s, cancelled, progress, log)
                     log(f"ComfyUI expected at {url}")
-            if not instance_id:
+            if vast is not None and not instance_id:
                 progress(0.02, "Searching Vast.ai offers")
                 offers = vast.search_offers(s)
                 if not offers:
@@ -418,6 +427,7 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
         if automatic:
             anchors = render_storyboard(comfy, base_wf, i2v_wf, scenes, brief, ffmpeg, work,
                                         job_id, bw, bh, s.shot_timeout_s, cancelled, progress)
+        fixed_camera = manifest.get("fixed_camera", False)
         shot_files: list[Path] = []
         for i, sc in enumerate(scenes):
             if cancelled():
@@ -436,7 +446,7 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             graph = i2v_wf if chained else base_wf
             sets = {
                 "900.string_a": prompt, "356.width": bw, "356.height": bh, "356.length": frames,
-                "366.frames_number": frames, "338.noise_seed": 1000 + i, "339.noise_seed": 2000 + i,
+                "366.frames_number": frames, "338.noise_seed": 1000 + (0 if fixed_camera else i), "339.noise_seed": 2000 + (0 if fixed_camera else i),
             }
             if not guides:
                 sets["373.text"] = NEGATIVE_PROMPT
@@ -475,12 +485,19 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
             log(f"Keeping Vast instance {instance_id} running{rate} for the next job. "
                 "POST /api/vast/cleanup to destroy it.")
 
-        tdur = 0.0 if i2v_wf else (manifest["transition"]["duration_s"] if n > 1 else 0.0)
+        tdur = 0.0 if i2v_wf or fixed_camera else (manifest["transition"]["duration_s"] if n > 1 else 0.0)
         norm: list[Path] = []
         for i, f in enumerate(shot_files):
             progress(0.88 + 0.07 * i / n, f"Encoding scene {i + 1}/{n}")
             length = scenes[i]["duration_s"] + (tdur if i < n - 1 else 0.0)
-            norm.append(normalise_clip(ffmpeg, f, work / f"norm_{i:02d}.mp4", W, H, fps, length, s.preview_preset, cancelled))
+            normalized = work / f"norm_{i:02d}.mp4"
+            if fixed_camera:
+                fixed_camera_clip(ffmpeg, f, normalized, out_path.parent / f"reference-{i}.jpg",
+                                  out_path.parent / f"reference-{i+1}.jpg",
+                                  out_path.parent / f"reference-{n}.jpg", W, H, fps, length, cancelled)
+            else:
+                normalise_clip(ffmpeg, f, normalized, W, H, fps, length, s.preview_preset, cancelled)
+            norm.append(normalized)
         progress(0.96, "Joining scenes")
         if tdur == 0:
             joined = work / "joined.mp4" if automatic else out_path
