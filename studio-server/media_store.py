@@ -1,12 +1,16 @@
-"""Finished videos on the backend's own persistent disk.
+"""Finished videos kept off the GPU pod: Cloudflare R2 and/or a local disk.
 
-Set MEDIA_DIR to a persistent mount (for example a Render disk at /var/data/media).
 When a job is done the backend copies the final video, every scene part, the first
-frame and the poster from the GPU pod into MEDIA_DIR/<job_id>/ and serves them from
-there. The pod (or the RunPod S3 API) is only a fallback, so users can watch their
-videos while the GPU sleeps, and the disk doubles as a backup.
+frame and the poster from the GPU pod and serves them from there. The pod is only a
+fallback, so users can watch their videos while the GPU sleeps, and the copy doubles
+as a backup.
 
-With MEDIA_DIR unset everything behaves as before (media proxied from the pod).
+* R2 (preferred, no paid disk): set R2_ACCOUNT_ID (or R2_ENDPOINT), R2_ACCESS_KEY_ID,
+  R2_SECRET_ACCESS_KEY, R2_BUCKET. Objects go under the "video/<job_id>/" prefix, so
+  they never collide with other apps sharing the bucket. Keep the bucket private.
+* Disk (optional): set MEDIA_DIR to a persistent mount.
+
+With neither set everything behaves as before (media proxied from the pod).
 """
 
 from __future__ import annotations
@@ -17,9 +21,10 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import time
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -100,6 +105,151 @@ def usage() -> dict:
     return {"enabled": True, "jobs": len(jobs), "totalBytes": total, "usedBytes": used, "freeBytes": free}
 
 
+R2_PREFIX = "video"
+R2_FILES = ("final.mp4", "poster.jpg", "first_frame.png")
+
+
+def r2_prefix(job_id: str) -> str:
+    return f"{R2_PREFIX}/{job_id}/"
+
+
+class R2Store:
+    """Thin S3-compatible (SigV4) wrapper for Cloudflare R2. Blocking; call it in a thread."""
+
+    def __init__(self, *, endpoint: str, access_key: str, secret_key: str, bucket: str,
+                 public_base: str = "", client: Any = None) -> None:
+        self.endpoint = endpoint.rstrip("/")
+        self.bucket = bucket
+        self.public_base = public_base.rstrip("/")
+        self._client = client
+        self._creds = (access_key, secret_key)
+
+    @property
+    def client(self) -> Any:
+        if self._client is None:
+            import boto3
+            from botocore.config import Config
+
+            self._client = boto3.client(
+                "s3",
+                endpoint_url=self.endpoint,
+                aws_access_key_id=self._creds[0],
+                aws_secret_access_key=self._creds[1],
+                region_name="auto",
+                config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                              retries={"max_attempts": 4, "mode": "standard"}),
+            )
+        return self._client
+
+    def head_size(self, key: str) -> int | None:
+        try:
+            return int(self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"])
+        except Exception as exc:  # botocore ClientError 404 / NoSuchKey
+            code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                return None
+            raise
+
+    def upload_file(self, path: Path, key: str, content_type: str) -> None:
+        self.client.upload_file(str(path), self.bucket, key, ExtraArgs={"ContentType": content_type})
+
+    def put_json(self, key: str, data: dict) -> None:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(data).encode(),
+                               ContentType="application/json")
+
+    def get_json(self, key: str) -> dict | None:
+        try:
+            body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+            return json.loads(body)
+        except Exception:
+            return None
+
+    def presign(self, key: str, *, content_type: str | None = None, disposition: str | None = None,
+                expires: int = 900) -> str:
+        if self.public_base:
+            return f"{self.public_base}/{key}"
+        params: dict[str, str] = {"Bucket": self.bucket, "Key": key}
+        if content_type:
+            params["ResponseContentType"] = content_type
+        if disposition:
+            params["ResponseContentDisposition"] = disposition
+        return self.client.generate_presigned_url("get_object", Params=params, ExpiresIn=expires)
+
+    def delete_prefix(self, prefix: str) -> int:
+        removed = 0
+        token = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = self.client.list_objects_v2(**kwargs)
+            keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+            if keys:
+                self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": keys})
+                removed += len(keys)
+            if not page.get("IsTruncated"):
+                return removed
+            token = page.get("NextContinuationToken")
+
+    def prefix_bytes(self, prefix: str) -> int:
+        total = 0
+        token = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = self.client.list_objects_v2(**kwargs)
+            total += sum(int(o.get("Size") or 0) for o in page.get("Contents", []))
+            if not page.get("IsTruncated"):
+                return total
+            token = page.get("NextContinuationToken")
+
+
+_r2_cache: tuple[tuple, R2Store | None] | None = None
+
+
+def r2_store() -> R2Store | None:
+    """R2 backend from the environment, or None when not (fully) configured."""
+    global _r2_cache
+    env = tuple(os.environ.get(k, "").strip() for k in (
+        "R2_ACCOUNT_ID", "R2_ENDPOINT", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "R2_PUBLIC_BASE"))
+    if _r2_cache and _r2_cache[0] == env:
+        return _r2_cache[1]
+    account, endpoint, key, secret, bucket, public = env
+    endpoint = endpoint or (f"https://{account}.r2.cloudflarestorage.com" if account else "")
+    store = R2Store(endpoint=endpoint, access_key=key, secret_key=secret, bucket=bucket, public_base=public) \
+        if endpoint and key and secret and bucket else None
+    _r2_cache = (env, store)
+    return store
+
+
+def r2_enabled() -> bool:
+    return r2_store() is not None
+
+
+def storage_enabled() -> bool:
+    return enabled() or r2_enabled()
+
+
+def r2_key(job_id: str, kind: str) -> str | None:
+    """Object key for an /api/media kind ('video', 'poster', ...) or 'part-N'."""
+    if not JOB_ID_RE.match(job_id or "") or job_id in {".", ".."}:
+        return None
+    if kind in FIXED:
+        return r2_prefix(job_id) + FIXED[kind][0]
+    if re.fullmatch(r"part-[1-9][0-9]?", kind):
+        return r2_prefix(job_id) + kind + ".mp4"
+    return None
+
+
+def r2_max_video_bytes() -> int:
+    """Soft cap for everything under video/ (free tier is 10 GB for the whole bucket)."""
+    try:
+        return int(float(os.environ.get("R2_MAX_VIDEO_GB", "8")) * 1024 ** 3)
+    except ValueError:
+        return 8 * 1024 ** 3
+
+
 UrlFor = Callable[[str], Awaitable[str | None]]
 
 
@@ -134,48 +284,81 @@ async def archive_job(
     *,
     parts: int | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    r2: R2Store | None = None,
 ) -> dict | None:
-    """Copy a finished job's media to MEDIA_DIR. Idempotent; returns the manifest or None.
+    """Copy a finished job's media from the pod to R2 and/or MEDIA_DIR. Idempotent.
 
+    Returns {"disk": bool, "r2": bool, "parts": n, "bytes": n, ...} when everything configured
+    is stored, else None (final video not ready, pod unreachable, quota, errors).
     url_for(pod_path) returns a full URL for a pod path like '/media/<id>/video.mp4',
     or None when the pod is unreachable.
     """
-    folder = job_dir(job_id)
-    if not folder:
+    r2 = r2 if r2 is not None else r2_store()
+    use_disk = enabled()
+    if not (use_disk or r2) or not JOB_ID_RE.match(job_id or "") or job_id in {".", ".."}:
         return None
-    done = manifest(job_id)
-    if done and done.get("complete"):
-        return done
-    folder.mkdir(parents=True, exist_ok=True)
+    disk_done = bool(use_disk and (manifest(job_id) or {}).get("complete"))
+    r2_done = None
+    if r2:
+        r2_done = await asyncio.to_thread(r2.get_json, r2_prefix(job_id) + "manifest.json")
+        if r2_done and not r2_done.get("complete"):
+            r2_done = None
+    if (not use_disk or disk_done) and (not r2 or r2_done):
+        base = dict(r2_done or manifest(job_id) or {})
+        base.update({"disk": use_disk, "r2": bool(r2)})
+        return base
+    if r2 and not r2_done:
+        used = await asyncio.to_thread(r2.prefix_bytes, R2_PREFIX + "/")
+        if used >= r2_max_video_bytes():
+            log.warning("R2 video prefix is %s bytes, over R2_MAX_VIDEO_GB; not archiving %s", used, job_id)
+            return None
+    temp: Path | None = None
+    if use_disk:
+        folder = job_dir(job_id)
+        folder.mkdir(parents=True, exist_ok=True)
+    else:
+        temp = Path(tempfile.mkdtemp(prefix="vs-archive-"))
+        folder = temp
     files: dict[str, int] = {}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True, transport=transport) as client:
-        seen = set()
-        for kind, (name, pod_name) in FIXED.items():
-            if name in seen:
-                continue
-            seen.add(name)
-            dest = folder / name
-            if not dest.is_file():
-                url = await url_for(f"/media/{job_id}/{pod_name}")
-                if not url:
-                    return None
-                if not await _download(client, url, dest):
-                    if name == "final.mp4":
-                        return None  # nothing to keep yet
+    count = 0
+
+    async def stage(name: str, pod_name: str, *, required: bool) -> bool:
+        dest = folder / name
+        if not dest.is_file():
+            url = await url_for(f"/media/{job_id}/{pod_name}")
+            if not url:
+                raise _PodUnavailable()
+            if not await _download(client, url, dest):
+                if required:
+                    raise _NotReady()
+                return False
+        size = dest.stat().st_size
+        if r2 and not r2_done:
+            key = r2_prefix(job_id) + name
+            if await asyncio.to_thread(r2.head_size, key) != size:
+                await asyncio.to_thread(r2.upload_file, dest, key, content_type(dest))
+        files[name] = size
+        if temp is not None:
+            dest.unlink(missing_ok=True)
+        return True
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True, transport=transport) as client:
+            seen = set()
+            for kind, (name, pod_name) in FIXED.items():
+                if name in seen:
                     continue
-            files[name] = dest.stat().st_size
-        limit = min(parts or MAX_PARTS, MAX_PARTS)
-        count = 0
-        for number in range(1, limit + 1):
-            dest = folder / f"part-{number}.mp4"
-            if not dest.is_file():
-                url = await url_for(f"/media/{job_id}/part-{number}.mp4")
-                if not url:
-                    return None
-                if not await _download(client, url, dest):
+                seen.add(name)
+                await stage(name, pod_name, required=name == "final.mp4")
+            for number in range(1, min(parts or MAX_PARTS, MAX_PARTS) + 1):
+                if not await stage(f"part-{number}.mp4", f"part-{number}.mp4", required=False):
                     break
-            files[dest.name] = dest.stat().st_size
-            count = number
+                count = number
+    except (_PodUnavailable, _NotReady):
+        return None
+    finally:
+        if temp is not None:
+            shutil.rmtree(temp, ignore_errors=True)
     data = {
         "id": job_id,
         "complete": True,
@@ -183,11 +366,25 @@ async def archive_job(
         "files": files,
         "bytes": sum(files.values()),
         "savedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "disk": use_disk,
+        "r2": bool(r2),
     }
-    tmp = folder / "manifest.json.part"
-    tmp.write_text(json.dumps(data))
-    os.replace(tmp, folder / "manifest.json")
+    if use_disk and not disk_done:
+        tmp = job_dir(job_id) / "manifest.json.part"
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, job_dir(job_id) / "manifest.json")
+    if r2 and not r2_done:
+        # Written last: its presence means every object above is already uploaded.
+        await asyncio.to_thread(r2.put_json, r2_prefix(job_id) + "manifest.json", data)
     return data
+
+
+class _PodUnavailable(Exception):
+    pass
+
+
+class _NotReady(Exception):
+    pass
 
 
 class Archiver:
@@ -195,23 +392,29 @@ class Archiver:
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task] = {}
+        self._finished: set[str] = set()
 
     def schedule(self, job_id: str, url_for: UrlFor, *, parts: int | None = None,
                  on_done: Callable[[str, dict], None] | None = None) -> None:
-        if not enabled() or job_id in self._tasks or (manifest(job_id) or {}).get("complete"):
+        if not storage_enabled() or job_id in self._tasks or job_id in self._finished:
             return
 
         async def run() -> None:
             try:
                 result = await archive_job(job_id, url_for, parts=parts)
-                if result and on_done:
-                    on_done(job_id, result)
+                if result:
+                    self._finished.add(job_id)
+                    if on_done:
+                        on_done(job_id, result)
             except Exception as exc:  # keep serving from the pod; retry on next status/video call
                 log.warning("archive %s failed: %s", job_id, exc)
             finally:
                 self._tasks.pop(job_id, None)
 
         self._tasks[job_id] = asyncio.ensure_future(run())
+
+    def forget(self, job_id: str) -> None:
+        self._finished.discard(job_id)
 
     async def wait(self) -> None:
         if self._tasks:

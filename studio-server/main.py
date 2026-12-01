@@ -111,6 +111,9 @@ ALTER TABLE videos ADD COLUMN IF NOT EXISTS compute_cost NUMERIC(12, 6);
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS revenue NUMERIC(12, 6);
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS archived_bytes BIGINT;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS r2_at TIMESTAMPTZ;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS r2_parts INTEGER;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS r2_bytes BIGINT;
 """
 
 
@@ -348,13 +351,13 @@ app = FastAPI(title="Video Studio API", docs_url=None, redoc_url=None)
 def startup() -> None:
     require_config()
     ensure_schema()
-    if media_store.enabled():
+    if media_store.storage_enabled():
         asyncio.get_event_loop().create_task(_backfill_archive())
 
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": media_store.enabled()}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled()}}
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
@@ -374,15 +377,22 @@ async def _pod_media_url(pod_path: str) -> str | None:
 
 
 def _record_archive(job_id: str, result: dict[str, Any]) -> None:
+    """Mark the copy in the DB only after every object is stored (the manifest is written last)."""
     try:
         with connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE videos SET archived_at = NOW(), archived_bytes = %s WHERE id = %s",
-                    (int(result.get("bytes") or 0), job_id),
-                )
+                if result.get("disk"):
+                    cur.execute(
+                        "UPDATE videos SET archived_at = COALESCE(archived_at, NOW()), archived_bytes = %s WHERE id = %s",
+                        (int(result.get("bytes") or 0), job_id),
+                    )
+                if result.get("r2"):
+                    cur.execute(
+                        "UPDATE videos SET r2_at = COALESCE(r2_at, NOW()), r2_parts = %s, r2_bytes = %s WHERE id = %s",
+                        (int(result.get("parts") or 0), int(result.get("bytes") or 0), job_id),
+                    )
     except Exception:
-        pass  # the manifest on disk is the source of truth for serving
+        pass  # the stored copy itself is the source of truth; the next backfill re-marks it
 
 
 def _schedule_archive(job_id: str, parts: Any = None) -> None:
@@ -394,7 +404,7 @@ def _schedule_archive(job_id: str, parts: Any = None) -> None:
 
 
 async def _backfill_archive() -> None:
-    """Copy finished videos that are not on our disk yet (older ones, missed polls), one at a time.
+    """Copy finished videos that are not in R2 / on our disk yet (older ones, missed polls), one at a time.
 
     Runs at startup and then every 30 minutes; does nothing while the pod is unreachable.
     """
@@ -403,8 +413,14 @@ async def _backfill_archive() -> None:
         try:
             with connect() as conn:
                 with conn.cursor() as cur:
+                    missing = []
+                    if media_store.enabled():
+                        missing.append("archived_at IS NULL")
+                    if media_store.r2_enabled():
+                        missing.append("r2_at IS NULL")
                     cur.execute(
-                        "SELECT id FROM videos WHERE state = 'done' AND archived_at IS NULL ORDER BY created_at DESC LIMIT 500"
+                        "SELECT id FROM videos WHERE state = 'done' AND (" + " OR ".join(missing or ["FALSE"])
+                        + ") ORDER BY created_at DESC LIMIT 500"
                     )
                     ids = [row[0] for row in cur.fetchall()]
         except Exception:
@@ -419,15 +435,44 @@ async def _backfill_archive() -> None:
         await asyncio.sleep(1800)
 
 
-def _local_media(job_id: str, kind: str, disposition: str, filename: str) -> FileResponse | None:
-    path = media_store.local_file(job_id, kind)
-    if not path:
+def _r2_info(job_id: str) -> dict[str, Any] | None:
+    """r2_parts is set only after the whole job was uploaded (r2_at)."""
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT r2_at, r2_parts FROM videos WHERE id = %s", (job_id,))
+                row = cur.fetchone()
+    except Exception:
         return None
-    return FileResponse(
-        path,
-        media_type=media_store.content_type(path),
-        headers={"Content-Disposition": f'{disposition}; filename="{filename}"', "Cache-Control": "private, max-age=86400"},
-    )
+    return {"parts": int(row[1] or 0)} if row and row[0] else None
+
+
+async def _stored_media(request: Request, job_id: str, kind: str, disposition: str, filename: str) -> Response | None:
+    """Our own copy first: local disk, then R2 (redirect to a short-lived presigned URL, Range handled by R2).
+
+    R2_SERVE=proxy streams through this backend instead of redirecting.
+    """
+    path = media_store.local_file(job_id, kind)
+    if path:
+        return FileResponse(
+            path,
+            media_type=media_store.content_type(path),
+            headers={"Content-Disposition": f'{disposition}; filename="{filename}"', "Cache-Control": "private, max-age=86400"},
+        )
+    store = media_store.r2_store()
+    key = media_store.r2_key(job_id, kind) if store else None
+    if not store or not key:
+        return None
+    info = _r2_info(job_id)
+    if not info:
+        return None
+    if kind.startswith("part-") and int(kind[5:]) > info["parts"]:
+        return None
+    ctype = "video/mp4" if key.endswith(".mp4") else ("image/jpeg" if key.endswith(".jpg") else "image/png")
+    url = store.presign(key, content_type=ctype, disposition=f'{disposition}; filename="{filename}"')
+    if os.environ.get("R2_SERVE", "").strip().lower() == "proxy":
+        return await _proxy_stream(request, url, ctype, disposition, filename)
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, no-store"})
 
 
 @app.exception_handler(PodAsleep)
@@ -1003,9 +1048,9 @@ async def api_media_part(request: Request, job_id: str, number: int) -> Response
     uid = require_user(request)
     if number < 1 or number > 100 or not _owns(uid, job_id):
         raise HTTPException(status_code=404, detail="Файл не найден.")
-    local = _local_media(job_id, f"part-{number}", "inline", f"{job_id}-part-{number}.mp4")
-    if local:
-        return local
+    stored = await _stored_media(request, job_id, f"part-{number}", "inline", f"{job_id}-part-{number}.mp4")
+    if stored:
+        return stored
     source = await _pod_media_url(f"/media/{job_id}/part-{number}.mp4")
     if not source:
         raise PodAsleep("GPU pod is asleep")
@@ -1070,6 +1115,13 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
     except httpx.HTTPError:
         pass
     media_store.remove(job_id)
+    archiver.forget(job_id)
+    store = media_store.r2_store()
+    if store:
+        try:
+            await asyncio.to_thread(store.delete_prefix, media_store.r2_prefix(job_id))
+        except Exception:
+            pass  # orphaned objects are harmless; the DB row is gone so nobody can reach them
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM videos WHERE id = %s AND user_id = %s", (job_id, uid))
@@ -1091,9 +1143,9 @@ async def api_media(request: Request, job_id: str, kind: str) -> Response:
     if kind not in mapping:
         raise HTTPException(status_code=404, detail="Файл не найден.")
     field, fallback, content_type, disposition = mapping[kind]
-    local = _local_media(job_id, kind, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
-    if local:
-        return local
+    stored = await _stored_media(request, job_id, kind, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
+    if stored:
+        return stored
     base = POD_API_BASE
     if gpu_autosleep_enabled():
         try:
