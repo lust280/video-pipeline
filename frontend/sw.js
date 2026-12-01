@@ -1,4 +1,4 @@
-const CACHE = 'video-studio-v3';
+const CACHE = 'video-studio-v4';
 const FILES = ['./', './index.html', './style.css', './app.js', './api.js', './manifest.webmanifest',
   './assets/mascot.svg', './assets/icon-192.png', './assets/icon-512.png',
   './assets/bakery.jpg', './assets/interior.jpg', './assets/demo.mp4'];

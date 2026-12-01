@@ -3,6 +3,14 @@ import {generate, getStatus, getVideo, listVideos, deleteVideo} from './api.js';
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-demo-chats-v1';
 const THEME_KEY = 'video-studio-demo-theme';
+const DURATION_KEY = 'video-studio-duration';
+const DURATIONS = [5, 10, 15, 30, 60];
+const GEN_STEPS = [
+  {states: ['queued', 'scene'], label: 'Придумываю сцену'},
+  {states: ['image'], label: 'Рисую первый кадр'},
+  {states: ['video'], label: 'Оживляю видео'},
+  {states: ['finishing'], label: 'Финальная обработка'},
+];
 const desktop = matchMedia('(min-width: 900px)');
 const color = matchMedia('(prefers-color-scheme: dark)');
 const activeJobs = new Map();
@@ -12,6 +20,8 @@ let chats = read(CHAT_KEY, [{id:'demo', title:'Утро у кирпичной п
 if (!Array.isArray(chats)) chats = [];
 let chatId = null, attachment = null, pending = false, removalId = null;
 let theme = read(THEME_KEY, 'system');
+let selectedSeconds = Number(read(DURATION_KEY, 5));
+if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
 try { chatId = sessionStorage.getItem('video-studio-active-chat'); } catch {}
 
 function read(key, fallback) {
@@ -70,6 +80,7 @@ $('menu-button').onclick = () => {
 };
 $('scrim').onclick = $('close-menu').onclick = () => { setMenu(false); $('menu-button').focus(); };
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && plusOpen()) setPlusMenu(false);
   if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !desktop.matches && $('shell').classList.contains('menu-open')) {
     setMenu(false);
     $('menu-button').focus();
@@ -115,29 +126,44 @@ function renderChats() {
   }
 }
 
-function openMedia(video, image = false) {
+function openMedia(video, image = false, partial = false) {
   const content = $('viewer-content');
   const viewer = $('viewer');
   const item = node(image ? 'img' : 'video');
   if (image) { item.src = video.imageUrl; item.alt = 'Первый кадр'; }
   else {
     item.src = video.url;
-    item.poster = video.poster;
+    if (video.poster) item.poster = video.poster;
     item.autoplay = true;
     item.controls = true;
     item.playsInline = true;
   }
   content.replaceChildren(item);
+  const download = $('viewer-download');
+  const note = $('viewer-note');
+  if (!image && video.downloadUrl && !partial) {
+    download.hidden = false;
+    download.href = video.downloadUrl;
+    download.download = 'video-studio.mp4';
+  } else {
+    download.hidden = true;
+    download.removeAttribute('href');
+  }
+  note.hidden = !partial;
   viewer.showModal();
 }
 $('close-viewer').onclick = () => $('viewer').close();
-$('viewer').onclose = () => $('viewer-content').replaceChildren();
+$('viewer').onclose = () => {
+  $('viewer-content').replaceChildren();
+  $('viewer-download').hidden = true;
+  $('viewer-note').hidden = true;
+};
 
 function poster(video, image = false) {
   const preview = node('div', 'media');
   const thumb = node('img');
-  thumb.src = image ? video.imageUrl : video.poster;
-  thumb.alt = image ? 'Первый кадр пекарни' : 'Превью ролика';
+  thumb.src = image ? video.imageUrl : (video.poster || video.imageUrl || '');
+  thumb.alt = image ? 'Первый кадр' : 'Превью ролика';
   thumb.loading = 'lazy';
   const play = button('', () => openMedia(video, image), 'play');
   play.setAttribute('aria-label', image ? 'Открыть картинку на весь экран' : 'Воспроизвести на весь экран');
@@ -152,7 +178,7 @@ function poster(video, image = false) {
 function download(video) {
   const link = node('a', '', 'Скачать');
   link.href = video.downloadUrl;
-  link.download = 'video-studio-demo.mp4';
+  link.download = 'video-studio.mp4';
   return link;
 }
 function renderGallery() {
@@ -198,6 +224,87 @@ $('confirm-delete').onclose = async () => {
   } catch (error) { announce(error.message); }
 };
 
+function stepIndex(state) {
+  const i = GEN_STEPS.findIndex(step => step.states.includes(state));
+  return i < 0 ? 0 : i;
+}
+function formatEta(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 15) return 'Почти готово';
+  if (s < 60) return 'Осталось около ' + s + ' с';
+  const m = Math.max(1, Math.round(s / 60));
+  return 'Осталось около ' + m + ' мин';
+}
+function fillGeneration(wrap, status) {
+  const state = status?.state || 'queued';
+  const current = stepIndex(state);
+  wrap.dataset.id = wrap.dataset.id || '';
+  const steps = wrap.querySelector('.gen-steps') || wrap.appendChild(node('ol', 'gen-steps'));
+  if (!steps.children.length) {
+    for (const step of GEN_STEPS) {
+      const row = node('li');
+      const mark = node('span', 'gen-mark');
+      row.append(mark, document.createTextNode(step.label));
+      steps.append(row);
+    }
+  }
+  [...steps.children].forEach((row, index) => {
+    row.className = index < current ? 'done' : index === current ? 'current' : '';
+    const mark = row.querySelector('.gen-mark');
+    mark.replaceChildren();
+    if (index < current) mark.append(icon('check'));
+  });
+  let bar = wrap.querySelector('.gen-bar');
+  if (!bar) {
+    bar = node('div', 'gen-bar');
+    bar.setAttribute('role', 'progressbar');
+    bar.append(node('i'));
+    wrap.append(bar);
+  }
+  const pct = Math.round(Math.max(0, Math.min(1, Number(status?.progress) || 0)) * 100);
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuenow', String(pct));
+  bar.firstElementChild.style.width = pct + '%';
+  let eta = wrap.querySelector('.gen-eta');
+  if (!eta) eta = wrap.appendChild(node('p', 'gen-eta'));
+  eta.textContent = formatEta(status?.eta_s);
+  const parts = Number(status?.parts) || 0;
+  const urls = Array.isArray(status?.partUrls) ? status.partUrls : [];
+  let partLine = wrap.querySelector('.gen-part-line');
+  if (parts > 1 || urls.length) {
+    if (!partLine) partLine = wrap.appendChild(node('p', 'gen-part-line'));
+    const n = Math.max(urls.length, Number(status?.part) || 0);
+    partLine.textContent = n ? ('Часть ' + n + ' из ' + (parts || n)) : ('Часть 0 из ' + parts);
+  } else if (partLine) {
+    partLine.remove();
+  }
+  let list = wrap.querySelector('.gen-parts');
+  if (urls.length) {
+    if (!list) list = wrap.appendChild(node('div', 'gen-parts'));
+    list.replaceChildren();
+    urls.forEach((url, index) => {
+      const part = button('Часть ' + (index + 1), () => {
+        openMedia({url, downloadUrl: url}, false, true);
+      }, 'gen-part');
+      part.setAttribute('aria-label', 'Смотреть часть ' + (index + 1));
+      list.append(part);
+    });
+    let wait = wrap.querySelector('.gen-wait');
+    if (!wait) wait = wrap.appendChild(node('p', 'gen-wait', 'Видео ещё не готово, подожди'));
+    wait.textContent = 'Видео ещё не готово, подожди';
+  } else if (list) {
+    list.remove();
+    wrap.querySelector('.gen-wait')?.remove();
+  }
+}
+function generationCard(status, id) {
+  const wrap = node('div', 'generation-card');
+  wrap.dataset.id = id;
+  fillGeneration(wrap, status);
+  return wrap;
+}
+
 function renderThread() {
   const thread = $('thread');
   const chat = currentChat();
@@ -218,7 +325,7 @@ function renderThread() {
     if (video) {
       const actions = node('div','video-actions');
       actions.append(download(video), button('Переделать', () => remake(item)), button('Удлинить', () => remake(item, 5)));
-      if (item.seconds >= 20) actions.lastElementChild.disabled = true;
+      if ((item.seconds || 0) >= 60) actions.lastElementChild.disabled = true;
       answer.append(node('p','','Видео готово'), poster(video), actions);
       const still = node('details');
       still.append(node('summary','','Первый кадр'), poster(video, true));
@@ -226,20 +333,25 @@ function renderThread() {
     } else if (status?.error) {
       answer.append(node('p','',status.error));
     } else {
-      const waiting = node('div','generation');
-      const mascot = node('img','mascot');
-      mascot.src = 'assets/mascot.svg'; mascot.alt = ''; mascot.width = mascot.height = 37;
-      waiting.append(mascot, node('p','',status?.message || 'Придумываю сцену'));
-      answer.append(waiting);
+      answer.append(generationCard(status || {state:'queued', message:'Придумываю сцену', progress:0}, item.id));
     }
     thread.append(user,answer);
   }
   document.body.classList.toggle('generating', [...activeJobs.values()].some(status => !status.error));
 }
+function statusFingerprint(status) {
+  return [
+    status.state, status.message, status.progress, status.eta_s,
+    status.part, status.parts, (status.partUrls || []).join('|'),
+  ].join('\0');
+}
 async function track(id) {
-  if (activeJobs.has(id)) return;
-  activeJobs.set(id, {message:'Придумываю сцену'});
+  if (activeJobs.has(id) && activeJobs.get(id)._tracking) return;
+  const initial = activeJobs.get(id) || {state:'queued', message:'Придумываю сцену', progress:0};
+  initial._tracking = true;
+  activeJobs.set(id, initial);
   renderThread();
+  let last = '';
   try {
     for (;;) {
       const status = await getStatus(id);
@@ -251,11 +363,16 @@ async function track(id) {
         renderThread();
         return;
       }
-      if (activeJobs.get(id)?.message !== status.message) {
-        activeJobs.set(id, status);
-        renderThread();
+      const mark = statusFingerprint(status);
+      status._tracking = true;
+      activeJobs.set(id, status);
+      if (mark !== last) {
+        last = mark;
+        const card = document.querySelector('.generation-card[data-id="' + CSS.escape(id) + '"]');
+        if (card) fillGeneration(card, status);
+        else renderThread();
       }
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await new Promise(resolve => setTimeout(resolve, 800));
     }
   } catch (error) {
     activeJobs.set(id, {error:error.message});
@@ -276,7 +393,7 @@ async function send(prompt, seconds, image, target = chatId) {
   track(result.id);
 }
 function remake(item, extra = 0) {
-  const seconds = Math.min(20, item.seconds + extra);
+  const seconds = Math.min(60, item.seconds + extra);
   announce(extra ? 'Запрошена длительность ' + seconds + ' с.' : '');
   send(item.prompt, seconds, item.image).catch(error => announce(error.message));
 }
@@ -288,7 +405,7 @@ $('composer').onsubmit = async event => {
   $('send').disabled = true;
   announce();
   try {
-    await send(prompt, 5, attachment?.url || null);
+    await send(prompt, selectedSeconds, attachment?.url || null);
     if ($('prompt').value.trim() === prompt) $('prompt').value = '';
     setAttachment(null);
   } catch (error) { announce(error.message); }
@@ -312,7 +429,39 @@ function setAttachment(value) {
     $('attachment-thumb').removeAttribute('src');
   }
 }
-$('attach').onclick = () => $('photo').click();
+function plusOpen() { return !$('plus-menu').hidden; }
+function setPlusMenu(open) {
+  $('plus-menu').hidden = !open;
+  $('attach').setAttribute('aria-expanded', String(open));
+}
+function setDuration(seconds) {
+  if (!DURATIONS.includes(seconds)) seconds = 5;
+  selectedSeconds = seconds;
+  write(DURATION_KEY, seconds);
+  $('duration-chip').hidden = false;
+  $('duration-chip').textContent = seconds + ' с';
+  for (const option of document.querySelectorAll('.duration-options [data-seconds]')) {
+    option.setAttribute('aria-checked', String(Number(option.dataset.seconds) === seconds));
+  }
+}
+$('attach').onclick = event => {
+  event.stopPropagation();
+  setPlusMenu(!plusOpen());
+};
+$('menu-photo').onclick = () => {
+  setPlusMenu(false);
+  $('photo').click();
+};
+$('duration-chip').onclick = () => setPlusMenu(true);
+document.querySelector('.duration-options').onclick = event => {
+  const option = event.target.closest('[data-seconds]');
+  if (!option) return;
+  setDuration(Number(option.dataset.seconds));
+  setPlusMenu(false);
+};
+document.addEventListener('click', event => {
+  if (plusOpen() && !event.target.closest('.plus-wrap')) setPlusMenu(false);
+});
 $('remove-attachment').onclick = () => setAttachment(null);
 $('photo').onchange = async () => {
   const file = $('photo').files[0];
@@ -335,21 +484,103 @@ $('photo').onchange = async () => {
 };
 
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-let speech;
+let speech, recBase = '', wave = {raf:0, ctx:null, analyser:null, stream:null, audio:null};
+function resizeWaveform() {
+  const canvas = $('waveform-canvas');
+  if (!canvas) return;
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const width = Math.max(1, canvas.clientWidth || canvas.parentElement?.clientWidth || 320);
+  const height = 40;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+}
+function drawWaveform() {
+  const canvas = $('waveform-canvas');
+  const analyser = wave.analyser;
+  if (!canvas || !analyser) return;
+  const ctx = canvas.getContext('2d');
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  const tick = () => {
+    wave.raf = requestAnimationFrame(tick);
+    analyser.getByteFrequencyData(data);
+    const {width, height} = canvas;
+    ctx.clearRect(0, 0, width, height);
+    const bars = 24;
+    const gap = Math.max(2, width * 0.01);
+    const barW = Math.max(2, (width - gap * (bars - 1)) / bars);
+    const color = getComputedStyle(document.documentElement).getPropertyValue('--accent') || '#7c5cbf';
+    ctx.fillStyle = color.trim() || '#7c5cbf';
+    for (let i = 0; i < bars; i++) {
+      const sample = data[Math.floor(i * data.length / bars)] / 255;
+      const h = Math.max(height * 0.12, sample * height * 0.92);
+      const x = i * (barW + gap);
+      const y = (height - h) / 2;
+      const r = Math.min(barW / 2, 4 * (width / 640));
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, y, barW, h, r);
+      else ctx.rect(x, y, barW, h);
+      ctx.fill();
+    }
+  };
+  tick();
+}
+async function startWaveform() {
+  stopWaveform();
+  $('waveform').hidden = false;
+  resizeWaveform();
+  try {
+    wave.stream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    wave.audio = new AudioCtx();
+    if (wave.audio.state === 'suspended') await wave.audio.resume();
+    wave.analyser = wave.audio.createAnalyser();
+    wave.analyser.fftSize = 128;
+    wave.analyser.smoothingTimeConstant = 0.7;
+    wave.audio.createMediaStreamSource(wave.stream).connect(wave.analyser);
+    drawWaveform();
+  } catch {
+    // Speech can continue without a live waveform if the mic graph is blocked.
+  }
+}
+function stopWaveform() {
+  cancelAnimationFrame(wave.raf);
+  wave.raf = 0;
+  try { wave.stream?.getTracks().forEach(track => track.stop()); } catch {}
+  try { wave.audio?.close(); } catch {}
+  wave.stream = null;
+  wave.audio = null;
+  wave.analyser = null;
+  if ($('waveform')) $('waveform').hidden = true;
+}
 if (Speech) {
   speech = new Speech();
   speech.lang = 'ru-RU';
-  speech.onstart = () => { $('mic').setAttribute('aria-pressed','true'); announce('Слушаю…'); };
+  speech.interimResults = true;
+  speech.continuous = true;
+  speech.onstart = () => {
+    recBase = $('prompt').value.trim();
+    $('mic').setAttribute('aria-pressed','true');
+    announce('Слушаю…');
+    startWaveform();
+  };
   speech.onend = () => {
     $('mic').setAttribute('aria-pressed','false');
+    stopWaveform();
     if ($('notice').textContent === 'Слушаю…') announce();
   };
-  speech.onerror = () => announce('Голосовой ввод недоступен. Проверь разрешение на микрофон.');
+  speech.onerror = () => {
+    stopWaveform();
+    announce('Голосовой ввод недоступен. Проверь разрешение на микрофон.');
+  };
   speech.onresult = event => {
-    const prompt = $('prompt');
-    const text = event.results[event.resultIndex][0].transcript;
-    prompt.value = [prompt.value.trim(), text].filter(Boolean).join(' ').slice(0,4000);
-    prompt.focus();
+    let finals = '', interim = '';
+    for (let i = 0; i < event.results.length; i++) {
+      const text = event.results[i][0].transcript;
+      if (event.results[i].isFinal) finals += (finals ? ' ' : '') + text;
+      else interim += (interim ? ' ' : '') + text;
+    }
+    $('prompt').value = [recBase, finals, interim].filter(Boolean).join(' ').slice(0, 4000);
+    $('prompt').focus();
   };
 }
 $('mic').onclick = () => {
@@ -360,7 +591,10 @@ $('mic').onclick = () => {
   } catch { announce('Не удалось запустить микрофон.'); }
 };
 
+function setDurationChip() { setDuration(selectedSeconds); }
+
 async function initialize() {
+  setDurationChip();
   await refreshVideos();
   renderChats();
   renderThread();

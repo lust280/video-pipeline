@@ -39,10 +39,15 @@ export async function getStatus(id) {
   const status = await request('/status/' + encodeURIComponent(id));
   if (!status) throw new Error('Нет статуса задачи.');
   if (status.state === 'error') throw new Error(status.message || 'Ошибка генерации.');
+  const urls = Array.isArray(status.partUrls) ? status.partUrls.filter(u => typeof u === 'string' && u) : [];
   return {
     state: status.state,
     message: status.message,
     progress: Number(status.progress) || 0,
+    eta_s: Number(status.eta_s) || 0,
+    part: Number(status.part) || 0,
+    parts: Number(status.parts) || 0,
+    partUrls: urls,
   };
 }
 
