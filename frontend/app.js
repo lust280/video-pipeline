@@ -1158,6 +1158,22 @@ async function retryItem(item, target = chatId) {
   }
 }
 
+// Poll loops sleep through this so a tab that comes back (or the network returning) reconnects at once
+// instead of waiting out a long back-off. Server restarts (every deploy) are short; keep trying quietly.
+const pollWakers = new Set();
+function pollSleep(ms) {
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); pollWakers.delete(done); resolve(); };
+    const timer = setTimeout(done, ms);
+    pollWakers.add(done);
+  });
+}
+function wakePolling() { [...pollWakers].forEach(wake => wake()); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wakePolling(); });
+window.addEventListener('online', wakePolling);
+window.addEventListener('pageshow', wakePolling);
+const RECONNECT_QUIET_MS = 90 * 1000;
+
 async function track(id) {
   if (activeJobs.has(id) && activeJobs.get(id)._tracking) return;
   const item = chats.flatMap(chat => chat.items).find(row => row.id === id);
@@ -1166,6 +1182,7 @@ async function track(id) {
   let lastStamp = null;
   let last = '';
   let doneMisses = 0;
+  let failedSince = 0;
   let status = {state: 'connecting', mode: item?.mode, planned: plannedScenes(item), _tracking: true};
   activeJobs.set(id, status);
   renderThread();
@@ -1198,8 +1215,7 @@ async function track(id) {
             if (doneMisses >= DONE_FETCH_LIMIT) {
               throw Object.assign(new Error(error.message || 'Готовое видео пока недоступно.'), {terminal: true});
             }
-            update({connectionMessage: 'Связь с генератором прервалась. Проверяю снова…'});
-            await new Promise(resolve => setTimeout(resolve, 4000));
+            await pollSleep(4000);
             continue;
           }
           if (!live()) return;
@@ -1230,11 +1246,15 @@ async function track(id) {
       } catch (error) {
         if (!live()) return;
         if (error.terminal || error.status === 401 || isUnknownJobError(error)) throw error;
-        update({connectionMessage: 'Связь с генератором прервалась. Проверяю снова…'});
-        await new Promise(resolve => setTimeout(resolve, 4000));
+        // The server restarts for about a minute on every update. Stay quiet for the first 90 s of
+        // failed polls, then say what is going on without alarming wording.
+        failedSince = failedSince || Date.now();
+        if (Date.now() - failedSince > RECONNECT_QUIET_MS) update({connectionMessage: 'Подключаюсь к серверу… Генерация идёт, ничего нажимать не нужно.'});
+        await pollSleep(failedSince && Date.now() - failedSince < RECONNECT_QUIET_MS ? 2000 : 5000);
         continue;
       }
-      await new Promise(resolve => setTimeout(resolve, 1200));
+      failedSince = 0;
+      await pollSleep(1200);
     }
   } catch (error) {
     if (!live()) return;

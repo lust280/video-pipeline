@@ -414,3 +414,29 @@ def test_delete_prefix_only_touches_the_job(monkeypatch):
     s3.objects.update({"video/j1/final.mp4": b"a", "video/j10/final.mp4": b"b", "media/site/photo.webp": b"c"})
     assert store.delete_prefix(media_store.r2_prefix("j1")) == 1
     assert sorted(s3.objects) == ["media/site/photo.webp", "video/j10/final.mp4"]
+
+
+def test_videos_move_from_r2_to_disk_even_when_pod_is_gone(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path))
+    store, s3 = fake_r2()
+    # job fully stored in R2 earlier, disk empty
+    asyncio.run(media_store.archive_job("j1", url_for, transport=pod_transport(POD_FILES), r2=store))
+    for child in (tmp_path / "j1").iterdir():
+        child.unlink()
+    (tmp_path / "j1").rmdir()
+    assert media_store.local_file("j1", "video") is None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "r2.example":
+            key = request.url.path.split("/", 2)[2]
+            return httpx.Response(200, content=s3.objects[key]) if key in s3.objects else httpx.Response(404)
+        raise AssertionError("pod must not be asked: " + str(request.url))
+
+    result = asyncio.run(media_store.archive_job("j1", url_for, transport=httpx.MockTransport(handler), r2=store))
+    assert result["complete"] and result["parts"] == 2
+    assert (tmp_path / "j1" / "final.mp4").read_bytes() == b"FINAL"
+    assert (tmp_path / "j1" / "part-2.mp4").read_bytes() == b"P2"
+    assert media_store.manifest("j1")["complete"]
+    # and with R2 switched off afterwards the disk copy is served on its own
+    monkeypatch.setattr(media_store, "r2_store", lambda: None)
+    assert media_store.local_file("j1", "part-1").read_bytes() == b"P1"

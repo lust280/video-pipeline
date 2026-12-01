@@ -364,13 +364,24 @@ async def archive_job(
             raise _Dropped()
         dest = folder / name
         if not dest.is_file():
-            url = await url_for(f"/media/{job_id}/{pod_name}")
-            if not url:
-                raise _PodUnavailable()
-            if not await _download(client, url, dest):
-                if required:
-                    raise _NotReady()
-                return False
+            # A complete R2 copy is the better source: the pod may be asleep or already replaced.
+            # This is how videos move from R2 to the disk when R2 is switched off later.
+            fetched = False
+            if r2 and r2_done and use_disk:
+                try:
+                    key = r2_prefix(job_id) + name
+                    if await asyncio.to_thread(r2.head_size, key) is not None:
+                        fetched = await _download(client, r2.presign(key, expires=600), dest)
+                except Exception as exc:
+                    log.warning("copy %s from R2 failed, trying the pod: %s", name, exc)
+            if not fetched:
+                url = await url_for(f"/media/{job_id}/{pod_name}")
+                if not url:
+                    raise _PodUnavailable()
+                if not await _download(client, url, dest):
+                    if required:
+                        raise _NotReady()
+                    return False
         size = dest.stat().st_size
         if stopped():
             raise _Dropped()
@@ -391,7 +402,10 @@ async def archive_job(
                     continue
                 seen.add(name)
                 await stage(name, pod_name, required=name == "final.mp4")
-            for number in range(1, min(parts or MAX_PARTS, MAX_PARTS) + 1):
+            limit = parts
+            if limit is None and r2_done and use_disk and isinstance(r2_done.get("parts"), int):
+                limit = r2_done["parts"]  # the R2 copy says how many parts exist; don't ask a pod that may be gone
+            for number in range(1, min(MAX_PARTS if limit is None else limit, MAX_PARTS) + 1):
                 if not await stage(f"part-{number}.mp4", f"part-{number}.mp4", required=False):
                     break
                 count = number
