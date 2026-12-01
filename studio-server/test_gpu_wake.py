@@ -170,3 +170,32 @@ def test_generate_checks_credits_before_waking(monkeypatch):
     response = TestClient(main.app).post("/api/generate", json={"prompt": "x", "seconds": 10})
     assert response.status_code == 402
     assert wakes == []
+
+
+def test_wake_refuses_when_another_pod_runs(env):
+    deploys = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        if "podFindAndDeployOnDemand" in body.get("query", ""):
+            deploys.append(1)
+            return httpx.Response(200, json={"data": {"podFindAndDeployOnDemand": {"id": "new"}}})
+        return httpx.Response(200, json={"data": {"myself": {"pods": [
+            {"id": "old", "name": "wan22-test", "desiredStatus": "RUNNING"}]}}})
+
+    with pytest.raises(gpu_wake.GpuError, match="another pod"):
+        run(GpuManager(transport=httpx.MockTransport(handler)).wake())
+    assert deploys == []
+
+
+def test_max_pods_can_be_raised(env):
+    env.setenv("RUNPOD_MAX_PODS", "2")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        if "podFindAndDeployOnDemand" in body.get("query", ""):
+            return httpx.Response(200, json={"data": {"podFindAndDeployOnDemand": {"id": "new", "name": "video-studio-gpu"}}})
+        return httpx.Response(200, json={"data": {"myself": {"pods": [
+            {"id": "old", "name": "wan22-test", "desiredStatus": "RUNNING"}]}}})
+
+    assert run(GpuManager(transport=httpx.MockTransport(handler)).wake())["podId"] == "new"
