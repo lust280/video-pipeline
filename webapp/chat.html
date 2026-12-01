@@ -7,12 +7,24 @@
 <style>
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101014;color:#eee}
 *{box-sizing:border-box}body{margin:0}header{display:flex;align-items:center;justify-content:space-between;gap:.8rem;border-bottom:1px solid #2d2b37;padding:1rem clamp(1rem,5vw,4rem);font-weight:750}
-main{width:min(760px,100%);margin:auto;min-height:calc(100dvh - 57px);display:flex;flex-direction:column;padding:1rem}
-h1{font-size:clamp(1.7rem,5vw,2.4rem);letter-spacing:-.04em;margin:1.75rem 0 .4rem}
-.muted{color:#aeabbc}#thread{flex:1;display:grid;align-content:start;gap:.8rem;margin:1.2rem 0}
-.message{border:1px solid #33303e;border-radius:1.1rem;padding:1rem;background:#1a1922;overflow-wrap:anywhere;white-space:pre-wrap}
-.user{justify-self:end;max-width:90%;background:#272136}video{display:block;width:100%;max-height:58vh;background:#08080b;border-radius:.7rem;margin:.75rem 0}
-progress{width:100%;accent-color:#cdb4fa}form{position:sticky;bottom:0;display:grid;gap:.6rem;background:#18171e;padding:.9rem;border:1px solid #3b3748;border-radius:1rem;margin-top:auto}
+main{width:min(1120px,100%);margin:auto;padding:clamp(.8rem,3vw,2rem);display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);align-items:start;gap:1rem}
+h1,h2,p{margin:0}h1{font-size:clamp(1.3rem,4vw,1.75rem);letter-spacing:-.03em}h2{font-size:1.15rem}
+.muted{color:#aeabbc}.workspace,.history{min-width:0;display:grid;gap:.8rem}
+.stage{position:relative;display:grid;place-items:center;aspect-ratio:16/9;min-height:220px;overflow:hidden;border:1px solid #494456;border-radius:1rem;background:#17141f}
+.stage[data-state="done"]{background:#08080b}
+.stage[data-state="running"]::before,.stage[data-state="queued"]::before,.stage[data-state="submitting"]::before{content:"";position:absolute;inset:0;background:radial-gradient(circle,#ac83ee 1px,transparent 1.8px) 0 0/19px 19px;opacity:.27;animation:pulse 2.4s ease-in-out infinite alternate}
+@keyframes pulse{from{opacity:.12}to{opacity:.42}}
+@media(prefers-reduced-motion:reduce){.stage::before{animation:none!important}}
+.stage-status{position:relative;width:min(86%,380px);padding:1rem;text-align:center;border-radius:.9rem;background:#17141fee;display:grid;gap:.4rem}
+.stage-status strong{font-size:1.25rem}.percent{font-weight:750;font-size:clamp(1.9rem,8vw,3rem);line-height:1.15}
+#job-title{overflow-wrap:anywhere}#job-detail{font-size:.92rem;overflow-wrap:anywhere}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+progress{width:100%;accent-color:#cdb4fa}
+form,.history{background:#18171e;padding:.9rem;border:1px solid #3b3748;border-radius:1rem}form{display:grid;gap:.65rem}
+#jobs{display:grid;gap:.45rem;max-height:70vh;overflow:auto;list-style:none;padding:0;margin:0}
+.job-row{width:100%;display:grid;gap:.1rem;text-align:left;background:#211e2a;color:#eee;border:1px solid transparent;overflow-wrap:anywhere}
+.job-row[aria-current="true"]{border-color:#b591f4;background:#30253d}.job-row small{color:#d2bedf;font-weight:450}
+@media(max-width:720px){main{grid-template-columns:1fr}.stage{aspect-ratio:1/1}#jobs{max-height:60dvh}}
 textarea,select{background:#121116;color:inherit;border:1px solid #464151;border-radius:.55rem;padding:.65rem;font:inherit;width:100%}
 textarea{resize:vertical;min-height:4rem}button,a.download{background:#ddc8fa;color:#21182c;padding:.6rem .9rem;border:0;border-radius:.55rem;font:inherit;font-weight:650;cursor:pointer;text-decoration:none}
 button:disabled{opacity:.5;cursor:default}.row{display:flex;gap:.7rem;align-items:center;justify-content:space-between;flex-wrap:wrap}
@@ -26,8 +38,21 @@ dialog::backdrop{background:#08080bd0}#library-list{display:grid;gap:.5rem;max-h
 <body>
 <header><span>Video Studio</span><button class="stop" type="button" id="library-open">Управление роликами</button></header>
 <main>
-<section id="welcome"><h1>Какой ролик создаём?</h1><p class="muted">Опиши сцену и прикрепи опорные кадры для Wan 2.2.</p></section>
-<div id="thread" role="log" aria-live="polite"></div>
+<section class="workspace" aria-label="Ролик">
+<h1 id="job-title">Создать ролик</h1>
+<div class="stage" id="stage" data-state="idle">
+  <div class="stage-status" id="stage-status" role="status">
+    <strong id="stage-label">Здесь появится ролик</strong>
+    <p class="percent" id="stage-percent" hidden></p>
+    <progress id="stage-progress" aria-label="Прогресс" max="1" hidden></progress>
+    <p class="muted" id="job-detail">Напиши описание ниже.</p>
+  </div>
+  <video id="player" aria-label="Готовый ролик" controls playsinline preload="metadata" hidden></video>
+</div>
+<div class="row" id="stage-actions" hidden>
+  <button class="stop" type="button" id="cancel-job" hidden>Отменить задачу</button>
+  <a id="download-job" class="download" download hidden>Скачать MP4</a>
+</div>
 <form id="composer">
 <label for="prompt">Описание ролика</label>
 <textarea id="prompt" maxlength="2500" required placeholder="Например, ремонт современной пекарни с одного ракурса"></textarea>
@@ -45,6 +70,12 @@ dialog::backdrop{background:#08080bd0}#library-list{display:grid;gap:.5rem;max-h
 </details>
 <p id="error" class="error" role="alert" hidden></p>
 </form>
+</section>
+<section class="history" aria-labelledby="history-heading">
+  <div class="row"><h2 id="history-heading">Ролики</h2><button class="stop" type="button" id="reload-jobs">Обновить</button></div>
+  <p class="muted" id="history-status" role="status">Загружаю список…</p>
+  <ul id="jobs"></ul>
+</section>
 </main>
 <dialog id="library" aria-labelledby="library-title">
 <div class="row"><h2 id="library-title">Управление роликами</h2><button class="stop" id="library-close">Закрыть</button></div>
@@ -57,16 +88,16 @@ dialog::backdrop{background:#08080bd0}#library-list{display:grid;gap:.5rem;max-h
 <script>
 const get = id => document.getElementById(id);
 const form = get('composer'), mode = get('mode'), frames = get('frames');
-const memoryKey = 'video-studio-chat-v1';
-let messages = [];
-try {
-  const saved = JSON.parse(localStorage.getItem(memoryKey) || '[]');
-  if (Array.isArray(saved)) messages = saved.filter(item => item && typeof item.prompt === 'string' && /^[a-z0-9]+$/i.test(item.id));
-} catch {}
-let busy = false;
-const save = () => { try { localStorage.setItem(memoryKey, JSON.stringify(messages)); } catch {} };
+const linked = new URLSearchParams(location.search).get('job');
+let selectedId = linked && /^[a-z0-9]{1,64}$/i.test(linked) ? linked : null;
+let jobs = [];
+let busy = false, loading = false, cancelling = null, submissionError = false;
+let revision = 0;
+const active = job => job.state === 'queued' || job.state === 'running';
+const percent = job => Math.round(Math.max(0, Math.min(1, Number(job.progress) || 0)) * 100);
+const stateLabels = {queued:'В очереди', running:'Создаётся', done:'Готов', error:'Ошибка', cancelled:'Отменён'};
 async function api(url, data) {
-  const response = await fetch(url, data === undefined ? undefined : {
+  const response = await fetch(url, data === undefined ? {signal:AbortSignal.timeout(10000)} : {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
   });
   const result = await response.json();
@@ -80,53 +111,106 @@ function add(parent, name, content, className) {
   parent.append(el);
   return el;
 }
-function message(prompt) {
-  get('welcome').hidden = true;
-  const thread = get('thread');
-  add(thread, 'div', prompt, 'message user');
-  const box = add(thread, 'section', null, 'message');
-  box.scrollIntoView({block:'end'});
-  return box;
+function renderStage(job, state = job?.state || 'idle', detail = '') {
+  get('stage').dataset.state = state;
+  get('job-title').textContent = job?.title || 'Создать ролик';
+  const video = get('player'), download = get('download-job'), cancel = get('cancel-job');
+  const ready = state === 'done' && Boolean(job.video_url);
+  const showingProgress = state === 'running';
+  video.hidden = !ready;
+  get('stage-status').hidden = ready;
+  get('stage-label').textContent = stateLabels[state] || (state === 'submitting' ? 'Подготовка кадров' : 'Здесь появится ролик');
+  get('stage-percent').hidden = !showingProgress;
+  get('stage-percent').textContent = showingProgress ? percent(job) + '%' : '';
+  get('stage-progress').hidden = !(showingProgress || state === 'submitting' || state === 'queued');
+  if (showingProgress) get('stage-progress').value = percent(job) / 100;
+  else get('stage-progress').removeAttribute('value');
+  const raw = job?.error || job?.message || '';
+  const clip = raw.match(/^Generating clip (\d+) of (\d+)$/);
+  const messages = {'Queued':'Ждёт свободного воркера.', 'Connecting to Wan 2.2':'Подключение к Wan 2.2…',
+    'Joining clips':'Склейка клипов…', 'Adding soundtrack':'Добавление музыки…', 'Saving MP4':'Сохранение MP4…'};
+  get('job-detail').textContent = detail || (clip ? 'Клип ' + clip[1] + ' из ' + clip[2] : messages[raw] || raw) ||
+    (state === 'idle' ? 'Напиши описание ниже.' : '');
+  if (ready && video.getAttribute('src') !== job.video_url) video.src = job.video_url;
+  if (!ready && video.hasAttribute('src')) {
+    video.removeAttribute('src');
+    video.load();
+  }
+  download.hidden = !ready;
+  if (ready) download.href = job.download_url;
+  cancel.hidden = !job || !active(job);
+  cancel.disabled = job?.id === cancelling;
+  get('stage-actions').hidden = download.hidden && cancel.hidden;
 }
-async function track(id, box) {
-  box.dataset.jobId = id;
-  box.previousElementSibling.dataset.jobId = id;
-  const status = add(box, 'div', 'Ожидание…');
-  const bar = add(box, 'progress');
-  bar.max = 1;
-  const stop = add(box, 'button', 'Отменить', 'stop');
-  stop.onclick = async () => {
-    stop.disabled = true;
-    try { await api('/api/jobs/' + id + '/cancel', {}); }
-    catch (error) { stop.disabled = false; status.textContent = error.message; }
-  };
-  let failures = 0;
-  try {
-    for (;;) {
-      let job;
-      try { job = await api('/api/jobs/' + id); failures = 0; }
-      catch (error) {
-        if (++failures >= 3) throw error;
-        status.textContent = 'Переподключение…';
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        continue;
-      }
-      status.textContent = job.error || job.message;
-      bar.value = job.progress || 0;
-      if (job.state === 'done') {
-        status.textContent = 'Ролик готов';
-        const video = add(box, 'video');
-        video.controls = true; video.playsInline = true; video.preload = 'metadata';
-        video.src = '/api/jobs/' + id + '/video';
-        const link = add(box, 'a', 'Скачать MP4', 'download');
-        link.href = '/api/jobs/' + id + '/video?download=1'; link.download = '';
-        return;
-      }
-      if (['error','cancelled'].includes(job.state)) return;
-      await new Promise(resolve => setTimeout(resolve, 2000));
+
+function renderJobs() {
+  const list = get('jobs');
+  const rows = new Map([...list.children].map(row => [row.dataset.id, row]));
+  for (const [index, job] of jobs.entries()) {
+    let row = rows.get(job.id);
+    if (!row) {
+      row = document.createElement('li');
+      row.dataset.id = job.id;
+      const button = add(row, 'button', '', 'job-row');
+      button.type = 'button';
+      add(button, 'span');
+      add(button, 'small');
+      button.onclick = () => {
+        submissionError = false;
+        selectedId = row.dataset.id;
+        history.replaceState(null, '', '/?job=' + encodeURIComponent(selectedId));
+        renderJobs();
+        get('stage').scrollIntoView({block:'nearest'});
+      };
     }
-  } finally { stop.remove(); bar.remove(); }
+    const button = row.firstElementChild;
+    button.firstElementChild.textContent = job.title || job.id;
+    button.lastElementChild.textContent = (stateLabels[job.state] || job.state) +
+      (job.state === 'running' ? ' · ' + percent(job) + '%' :
+        job.state === 'done' && job.duration_s ? ' · ' + Math.round(job.duration_s) + ' с' : '');
+    button.setAttribute('aria-current', String(job.id === selectedId));
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+    rows.delete(job.id);
+  }
+  for (const row of rows.values()) row.remove();
+  if (!busy && !submissionError) renderStage(jobs.find(job => job.id === selectedId));
 }
+
+async function loadJobs() {
+  if (loading) return;
+  loading = true;
+  const requestRevision = revision;
+  try {
+    const current = await api('/api/jobs');
+    if (requestRevision !== revision) return;
+    jobs = [...current.filter(active), ...current.filter(job => !active(job))];
+    if (!jobs.some(job => job.id === selectedId)) selectedId = jobs[0]?.id || null;
+    if (!jobs.some(job => job.id === cancelling && active(job))) cancelling = null;
+    renderJobs();
+    const running = jobs.filter(job => job.state === 'running').length;
+    const queued = jobs.filter(job => job.state === 'queued').length;
+    get('history-status').textContent = running || queued
+      ? [running && 'Создаётся: ' + running, queued && 'В очереди: ' + queued].filter(Boolean).join(' · ')
+      : jobs.length ? '' : 'Роликов пока нет.';
+  } catch {
+    get('history-status').textContent = 'Связь потеряна. Переподключаюсь…';
+  } finally { loading = false; }
+}
+
+get('reload-jobs').onclick = loadJobs;
+get('cancel-job').onclick = async () => {
+  const id = selectedId;
+  if (!id) return;
+  cancelling = id;
+  get('cancel-job').disabled = true;
+  try { await api('/api/jobs/' + id + '/cancel', {}); }
+  catch (error) {
+    cancelling = null;
+    get('error').textContent = error.message;
+    get('error').hidden = false;
+  }
+  await loadJobs();
+};
 function refresh() {
   get('frames-label').hidden = get('scene-details').hidden = mode.value !== 'wan';
   get('send').disabled = mode.disabled = frames.disabled = busy;
@@ -156,19 +240,32 @@ form.onsubmit = async event => {
     error.hidden = false;
     return;
   }
+  submissionError = false;
   busy = true; refresh();
-  const box = message(prompt);
+  renderStage(null, 'submitting', wan ? 'Подготавливаю и отправляю опорные кадры…' : 'Отправляю запрос…');
+  get('stage').scrollIntoView({block:'nearest'});
   try {
     const job = wan
       ? await api('/api/chat/wan', {prompt, frames:await Promise.all(files.map(encode)),
           actions:get('actions').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean), music:get('music').checked})
       : await api('/api/jobs', {manifest:prompt, backend:'preview'});
-    messages.push({id:job.id, prompt}); save();
+    revision++;
+    jobs = [job, ...jobs.filter(item => item.id !== job.id)];
+    selectedId = job.id;
+    history.replaceState(null, '', '/?job=' + encodeURIComponent(job.id));
     if (get('prompt').value.trim() === prompt) get('prompt').value = '';
     frames.value = ''; frames.onchange();
-    await track(job.id, box);
-  } catch (error) { add(box, 'p', error.message, 'error'); }
-  finally { busy = false; refresh(); }
+    renderStage(job);
+  } catch (error) {
+    get('error').textContent = error.message;
+    get('error').hidden = false;
+    submissionError = true;
+    renderStage(null, 'error', 'Запрос не принят. Проверь сообщение ниже.');
+  } finally {
+    busy = false;
+    refresh();
+    loadJobs();
+  }
 };
 const library = get('library'), libraryList = get('library-list');
 const all = get('library-all'), deleteVideos = get('library-delete');
@@ -217,36 +314,15 @@ deleteVideos.onclick = async () => {
     });
     const data = await response.json();
     if (!response.ok) throw Error(typeof data.detail === 'string' ? data.detail : 'Удаление не выполнено.');
-    const deleted = new Set(data.deleted);
-    messages = messages.filter(item => !deleted.has(item.id));
-    save();
-    for (const box of document.querySelectorAll('[data-job-id]')) {
-      if (deleted.has(box.dataset.jobId)) box.remove();
-    }
     await loadLibrary();
+    await loadJobs();
     status.textContent = 'Удалено: ' + data.deleted.length + (data.skipped.length ? '. Пропущено: ' + data.skipped.length : '.');
   } catch (error) { status.textContent = error.message; }
   finally { all.disabled = false; choices().forEach(box => { box.disabled = false; }); syncLibrary(); }
 };
-async function restoreThread() {
-  const linkedId = new URLSearchParams(location.search).get('job');
-  if (linkedId && /^[a-z0-9]{1,64}$/i.test(linkedId) && !messages.some(item => item.id === linkedId)) {
-    try {
-      const job = await api('/api/jobs/' + linkedId);
-      messages.push({id:linkedId, prompt:job.title});
-      save();
-    } catch (error) {
-      get('error').textContent = error.message;
-      get('error').hidden = false;
-    }
-  }
-  await Promise.allSettled(messages.map(item => {
-    const box = message(item.prompt);
-    return track(item.id, box).catch(error => add(box, 'p', error.message, 'error'));
-  }));
-}
-busy = true; refresh();
-restoreThread().finally(() => { busy = false; refresh(); });
+refresh();
+loadJobs();
+setInterval(loadJobs, 3500);
 </script>
 </body>
 </html>
