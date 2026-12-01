@@ -100,7 +100,7 @@ $('menu-button').onclick = () => {
 };
 $('scrim').onclick = $('close-menu').onclick = () => { setMenu(false); $('menu-button').focus(); };
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && plusOpen()) setPlusMenu(false);
+  if (event.key === 'Escape' && (plusOpen() || $('tune-sheet')?.classList.contains('is-open'))) setSheet(null, false);
   if (event.key === 'Escape' && $('chat-menu') && !$('chat-menu').hidden) {
     closeChatMenu();
     return;
@@ -857,6 +857,12 @@ function setAutonomy(next) {
   write(AUTONOMY_KEY, autonomy);
   $('autonomy-plan')?.setAttribute('aria-pressed', String(autonomy === 'plan'));
   $('autonomy-now')?.setAttribute('aria-pressed', String(autonomy === 'now'));
+  updateTunePill();
+}
+function updateTunePill() {
+  const pill = $('tune-pill');
+  if (!pill) return;
+  pill.textContent = (autonomy === 'now' ? 'Сразу' : 'План') + ' · ' + selectedSeconds + ' с';
 }
 function mountPlanTemplates(container) {
   if (!container) return;
@@ -1149,17 +1155,49 @@ function setAttachment(value) {
     $('attachment-thumb').removeAttribute('src');
   }
 }
-function plusOpen() { return !$('plus-menu').hidden; }
-function setPlusMenu(open) {
-  $('plus-menu').hidden = !open;
-  $('attach').setAttribute('aria-expanded', String(open));
+function plusOpen() { return $('plus-menu')?.classList.contains('is-open'); }
+function finishSheet(sheet) {
+  if (!sheet.classList.contains('is-open')) sheet.hidden = true;
 }
+function setSheet(id, open) {
+  const scrim = $('sheet-scrim');
+  const sheets = [...document.querySelectorAll('.sheet')];
+  if (!open) {
+    sheets.forEach(sheet => {
+      sheet.classList.remove('is-open');
+      sheet.addEventListener('transitionend', () => finishSheet(sheet), {once: true});
+      setTimeout(() => finishSheet(sheet), 320);
+    });
+    scrim?.classList.remove('is-open');
+    if (scrim) setTimeout(() => { if (!scrim.classList.contains('is-open')) scrim.hidden = true; }, 320);
+    $('attach')?.setAttribute('aria-expanded', 'false');
+    $('tune-pill')?.setAttribute('aria-expanded', 'false');
+    return;
+  }
+  sheets.forEach(sheet => {
+    const on = sheet.id === id;
+    if (!on) {
+      sheet.classList.remove('is-open');
+      sheet.hidden = true;
+      return;
+    }
+    sheet.hidden = false;
+    requestAnimationFrame(() => sheet.classList.add('is-open'));
+  });
+  if (scrim) {
+    scrim.hidden = false;
+    requestAnimationFrame(() => scrim.classList.add('is-open'));
+  }
+  $('attach')?.setAttribute('aria-expanded', String(id === 'plus-menu'));
+  $('tune-pill')?.setAttribute('aria-expanded', String(id === 'tune-sheet'));
+}
+function setPlusMenu(open) { setSheet('plus-menu', open); }
+function setTuneSheet(open) { setSheet('tune-sheet', open); }
 function setDuration(seconds) {
   if (!DURATIONS.includes(seconds)) seconds = 5;
   selectedSeconds = seconds;
   write(DURATION_KEY, seconds);
-  $('duration-chip').hidden = false;
-  $('duration-chip').textContent = seconds + ' с';
+  updateTunePill();
   for (const option of document.querySelectorAll('.duration-options [data-seconds]')) {
     option.setAttribute('aria-checked', String(Number(option.dataset.seconds) === seconds));
   }
@@ -1167,14 +1205,6 @@ function setDuration(seconds) {
 function setMode(mode) {
   selectedMode = mode === 'transform' ? 'transform' : 'video';
   write(MODE_KEY, selectedMode);
-  const chip = $('mode-chip');
-  if (selectedMode === 'transform') {
-    chip.hidden = false;
-    chip.textContent = 'Было → Стало';
-  } else {
-    chip.hidden = true;
-    chip.textContent = '';
-  }
   for (const option of document.querySelectorAll('.mode-options [data-mode]')) {
     option.setAttribute('aria-checked', String(option.dataset.mode === selectedMode));
   }
@@ -1192,13 +1222,15 @@ $('menu-photo').onclick = () => {
   setPlusMenu(false);
   $('photo').click();
 };
-$('duration-chip').onclick = () => setPlusMenu(true);
-$('mode-chip').onclick = () => setPlusMenu(true);
+$('tune-pill').onclick = event => {
+  event.stopPropagation();
+  setTuneSheet(!$('tune-sheet').classList.contains('is-open'));
+};
 document.querySelector('.duration-options').onclick = event => {
   const option = event.target.closest('[data-seconds]');
   if (!option) return;
   setDuration(Number(option.dataset.seconds));
-  setPlusMenu(false);
+  setTuneSheet(false);
 };
 document.querySelector('.mode-options').onclick = event => {
   const option = event.target.closest('[data-mode]');
@@ -1206,8 +1238,11 @@ document.querySelector('.mode-options').onclick = event => {
   setMode(option.dataset.mode);
   setPlusMenu(false);
 };
+$('sheet-scrim').onclick = () => setSheet(null, false);
 document.addEventListener('click', event => {
-  if (plusOpen() && !event.target.closest('.plus-wrap')) setPlusMenu(false);
+  if (!$('plus-menu').classList.contains('is-open') && !$('tune-sheet').classList.contains('is-open')) return;
+  if (event.target.closest('.sheet') || event.target.closest('#attach') || event.target.closest('#tune-pill')) return;
+  setSheet(null, false);
 });
 $('remove-attachment').onclick = () => setAttachment(null);
 $('photo').onchange = async () => {
@@ -1583,11 +1618,13 @@ async function initialize() {
 }
 setAutonomy(autonomy);
 setFilmMode(filmMode);
-$('autonomy-plan').onclick = () => setAutonomy('plan');
-$('autonomy-now').onclick = () => setAutonomy('now');
-$('menu-director').onclick = () => setFilmMode(filmMode === 'director' ? 'clip' : 'director');
+$('autonomy-plan').onclick = () => { setAutonomy('plan'); setTuneSheet(false); };
+$('autonomy-now').onclick = () => { setAutonomy('now'); setTuneSheet(false); };
+$('menu-director').onclick = () => {
+  setFilmMode(filmMode === 'director' ? 'clip' : 'director');
+  setPlusMenu(false);
+};
 $('burger-director').onclick = () => setFilmMode(filmMode === 'director' ? 'clip' : 'director');
-mountPlanTemplates($('plan-templates'));
 mountPlanTemplates($('plus-templates'));
 mountPlanTemplates($('burger-templates'));
 async function refreshAssets() {

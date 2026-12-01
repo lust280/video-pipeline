@@ -88,7 +88,7 @@
           </button>
           <span class="mascot-greeting-text" id="mascot-greeting-text" role="status"></span>
           <h1 id="welcome-title">Что снимем сегодня?</h1>
-          <div class="examples" id="examples">
+          <div class="examples examples-line" id="examples">
             <button type="button">Ремонт кирпичной пекарни</button>
             <button type="button">Пролёт над цветущим садом</button>
             <button type="button">Жизнь ночного города</button>
@@ -109,37 +109,11 @@
             <button class="icon-button" id="remove-attachment" type="button" aria-label="Убрать фото"><svg><use href="#i-close"/></svg></button>
           </div>
           <textarea id="prompt" aria-label="Описание видео" placeholder="Опиши видео, которое хочешь…" rows="2" maxlength="4000" required></textarea>
-          <div class="examples" id="plan-templates"></div>
-          <div class="composer-tools">
-            <button type="button" id="autonomy-plan" class="chip" aria-pressed="true">Сначала покажи план</button>
-            <button type="button" id="autonomy-now" class="chip" aria-pressed="false">Сразу делай</button>
-            <button type="button" id="mode-chip" class="chip" hidden></button>
-            <button type="button" id="duration-chip" class="chip" hidden></button>
-          </div>
           <div class="composer-actions">
             <div class="plus-wrap">
-              <button class="icon-button" id="attach" type="button" title="Ещё" aria-label="Прикрепить фото, выбрать режим или длину" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu"><svg><use href="#i-plus"/></svg></button>
-              <div id="plus-menu" class="plus-menu" role="menu" hidden>
-                <button type="button" role="menuitem" id="menu-photo"><svg><use href="#i-photo"/></svg> Прикрепить фото</button>
-                <p class="plus-label" id="mode-label">Режим</p>
-                <div class="mode-options" role="group" aria-labelledby="mode-label">
-                  <button type="button" role="menuitemradio" data-mode="video" aria-checked="true">Обычное видео</button>
-                  <button type="button" role="menuitemradio" data-mode="transform" aria-checked="false">Было → Стало</button>
-                </div>
-                <p class="plus-label">Сборка</p>
-                <button type="button" role="menuitemradio" id="menu-director" aria-checked="false">Режиссёр</button>
-                <p class="plus-label">Шаблоны плана</p>
-                <div id="plus-templates"></div>
-                <p class="plus-label" id="duration-label">Длина ролика</p>
-                <div class="duration-options" role="group" aria-labelledby="duration-label">
-                  <button type="button" role="menuitemradio" data-seconds="5" aria-checked="true">5 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="10" aria-checked="false">10 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="15" aria-checked="false">15 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="30" aria-checked="false">30 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="60" aria-checked="false">60 с</button>
-                </div>
-              </div>
+              <button class="icon-button" id="attach" type="button" title="Ещё" aria-label="Шаблоны и режим" aria-haspopup="dialog" aria-expanded="false" aria-controls="plus-menu"><svg><use href="#i-plus"/></svg></button>
             </div>
+            <button type="button" id="tune-pill" class="chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="tune-sheet">План · 5 с</button>
             <div id="waveform" class="waveform" hidden>
               <canvas id="waveform-canvas" aria-hidden="true"></canvas>
             </div>
@@ -204,6 +178,33 @@
   <div id="chat-menu" class="chat-menu" hidden role="menu">
     <button type="button" role="menuitem" id="chat-menu-rename">Переименовать ролик</button>
     <button type="button" role="menuitem" id="chat-menu-delete">Удалить чат</button>
+  </div>
+  <div id="sheet-scrim" class="sheet-scrim" hidden></div>
+  <div id="plus-menu" class="sheet" role="dialog" aria-label="Шаблоны и режим" hidden>
+    <button type="button" id="menu-photo"><svg><use href="#i-photo"/></svg> Прикрепить фото</button>
+    <p class="plus-label" id="mode-label">Режим</p>
+    <div class="mode-options" role="group" aria-labelledby="mode-label">
+      <button type="button" role="menuitemradio" data-mode="video" aria-checked="true">Обычное видео</button>
+      <button type="button" role="menuitemradio" data-mode="transform" aria-checked="false">Было → Стало</button>
+    </div>
+    <p class="plus-label">Шаблоны</p>
+    <div id="plus-templates"></div>
+    <button type="button" role="menuitemradio" id="menu-director" aria-checked="false">Режиссёр</button>
+  </div>
+  <div id="tune-sheet" class="sheet sheet-compact" role="dialog" aria-label="План и длина" hidden>
+    <p class="plus-label">Как снимать</p>
+    <div class="mode-options" id="autonomy-options">
+      <button type="button" id="autonomy-plan" aria-pressed="true">Сначала покажи план</button>
+      <button type="button" id="autonomy-now" aria-pressed="false">Сразу делай</button>
+    </div>
+    <p class="plus-label" id="duration-label">Длина</p>
+    <div class="duration-options" role="group" aria-labelledby="duration-label">
+      <button type="button" role="menuitemradio" data-seconds="5" aria-checked="true">5 с</button>
+      <button type="button" role="menuitemradio" data-seconds="10" aria-checked="false">10 с</button>
+      <button type="button" role="menuitemradio" data-seconds="15" aria-checked="false">15 с</button>
+      <button type="button" role="menuitemradio" data-seconds="30" aria-checked="false">30 с</button>
+      <button type="button" role="menuitemradio" data-seconds="60" aria-checked="false">60 с</button>
+    </div>
   </div>
 </body>
 </html>

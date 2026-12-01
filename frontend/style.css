@@ -128,6 +128,9 @@ aside {
 .welcome .mascot { margin-bottom: 4px; }
 .examples { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 12px; max-width: 490px; }
 .examples button { border-radius: 999px; padding: 9px 14px; background: var(--soft); font-size: .84rem; }
+.examples-line { flex-wrap: nowrap; overflow-x: auto; max-width: min(100%, 490px); white-space: nowrap; scrollbar-width: none; }
+.examples-line::-webkit-scrollbar { display: none; }
+.examples-line button { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .examples button:hover { background: var(--active); }
 .thread { display: grid; gap: 25px; padding-top: 16px; }
 .message { min-width: 0; max-width: min(90%, 520px); overflow-wrap: anywhere; display: grid; gap: 10px; }
@@ -195,14 +198,28 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .chip:hover { filter: brightness(1.05); }
 
 .plus-wrap { position: relative; }
-.plus-menu {
-  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 5;
-  width: min(260px, 78vw); padding: 8px; border-radius: 16px;
-  background: var(--surface); border: 1px solid var(--line);
-  box-shadow: 0 12px 32px #0003;
+.sheet-scrim {
+  position: fixed; inset: 0; z-index: 40; background: #0006;
+  opacity: 0; pointer-events: none;
 }
-.plus-menu button { display: flex; width: 100%; align-items: center; gap: 8px; min-height: 42px; padding: 8px 10px; border-radius: 10px; text-align: left; font-size: .9rem; }
-.plus-menu > button:hover { background: var(--soft); }
+.sheet-scrim.is-open { opacity: 1; pointer-events: auto; }
+.sheet {
+  position: fixed; z-index: 41; left: 50%; bottom: 0;
+  width: min(520px, 100%); max-height: min(72dvh, 560px); overflow: auto;
+  padding: 8px 12px calc(14px + env(safe-area-inset-bottom));
+  border-radius: 20px 20px 0 0; background: var(--surface); color: var(--ink);
+  box-shadow: 0 -16px 40px #0004;
+  transform: translate(-50%, 110%);
+  pointer-events: none;
+}
+.sheet.is-open { transform: translate(-50%, 0); pointer-events: auto; }
+.sheet-compact { max-height: min(46dvh, 360px); }
+.sheet button { display: flex; width: 100%; align-items: center; gap: 8px; min-height: 44px; padding: 8px 10px; border-radius: 12px; text-align: left; font-size: .95rem; }
+.sheet button:hover { background: var(--soft); }
+@media (prefers-reduced-motion: no-preference) {
+  .sheet { transition: transform .28s cubic-bezier(.2, .8, .2, 1); }
+  .sheet-scrim { transition: opacity .28s ease; }
+}
 .plus-label { color: var(--quiet); font-size: .72rem; font-weight: 650; margin: 8px 10px 4px; }
 .duration-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 0 4px 4px; }
 .duration-options button { justify-content: center; min-height: 38px; padding: 6px 0; background: var(--soft); font-size: .8rem; font-weight: 650; }
@@ -331,7 +348,7 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
   background: #5932a4; opacity: .29; filter: blur(5px);
 }
 .welcome .mascot-stage .mascot { margin: 0; transform-origin: center 85%; }
-.mascot-greeting-text { position: absolute; margin-top: -19px; color: var(--ink); font-size: .82rem; }
+.mascot-greeting-text { position: absolute; margin-top: -19px; color: var(--ink); font-size: .82rem; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: no-preference) {
   .mascot-stage .mascot { animation: mascot-breathe 3.8s ease-in-out infinite; }
   @keyframes mascot-breathe {
