@@ -26,7 +26,7 @@ const activeJobs = new Map();
 let videos = new Map();
 let chats = read(CHAT_KEY, []);
 if (!Array.isArray(chats)) chats = [];
-let chatId = null, attachment = null, pending = false, removalId = null;
+let chatId = null, attachment = null, pending = false;
 let theme = read(THEME_KEY, 'system');
 let selectedSeconds = Number(read(DURATION_KEY, 5));
 if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
@@ -91,15 +91,150 @@ $('menu-button').onclick = () => {
 $('scrim').onclick = $('close-menu').onclick = () => { setMenu(false); $('menu-button').focus(); };
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && plusOpen()) setPlusMenu(false);
+  if (event.key === 'Escape' && $('chat-menu') && !$('chat-menu').hidden) {
+    closeChatMenu();
+    return;
+  }
   if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !desktop.matches && $('shell').classList.contains('menu-open')) {
     setMenu(false);
     $('menu-button').focus();
   }
 });
 $('settings-button').onclick = () => $('settings').showModal();
+$('clear-chats').onclick = () => {
+  if (!chats.length) {
+    announce('Чатов нет.');
+    return;
+  }
+  $('settings').close();
+  openConfirm({
+    title: 'Удалить все чаты?',
+    body: 'Все переписки исчезнут с этого устройства. Видео в «Мои видео» останутся.',
+    kind: 'chats',
+  });
+};
+$('chat-menu-delete').onclick = () => {
+  const id = chatMenuId;
+  closeChatMenu();
+  if (!id) return;
+  const chat = chats.find(row => row.id === id);
+  openConfirm({
+    title: 'Удалить чат?',
+    body: 'Переписка «' + displayChatTitle(chat || {title: ''}) + '» исчезнет с этого устройства. Видео в «Мои видео» останутся.',
+    kind: 'chat',
+    id,
+  });
+};
+document.addEventListener('pointerdown', event => {
+  const menu = $('chat-menu');
+  if (!menu || menu.hidden) return;
+  if (event.target.closest('#chat-menu') || event.target.closest('.chat-more')) return;
+  closeChatMenu();
+});
 
 function currentChat() { return chats.find(chat => chat.id === chatId); }
 function saveChats() { write(CHAT_KEY, chats); }
+function chatTitleFromPrompt(text) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return 'Новый чат';
+  return words.slice(0, 5).join(' ');
+}
+function displayChatTitle(chat) {
+  return chatTitleFromPrompt(chat?.title || chat?.items?.[0]?.prompt || '');
+}
+
+let confirmAction = null;
+const VIDEO_DELETE_COPY = {
+  title: 'Удалить видео?',
+  body: 'Оно исчезнет из библиотеки и чата.',
+};
+function openConfirm({title, body, kind, id}) {
+  confirmAction = {kind, id};
+  $('delete-title').textContent = title;
+  $('delete-body').textContent = body;
+  const confirmation = $('confirm-delete');
+  confirmation.returnValue = 'cancel';
+  confirmation.showModal();
+}
+
+let chatMenuId = null;
+function closeChatMenu() {
+  const menu = $('chat-menu');
+  if (!menu) return;
+  menu.hidden = true;
+  chatMenuId = null;
+  for (const button of document.querySelectorAll('.chat-more[aria-expanded="true"]')) {
+    button.setAttribute('aria-expanded', 'false');
+  }
+}
+function openChatMenu(id, anchor) {
+  const menu = $('chat-menu');
+  const wasOpen = chatMenuId === id && !menu.hidden;
+  closeChatMenu();
+  if (wasOpen) return;
+  chatMenuId = id;
+  menu.hidden = false;
+  const more = document.querySelector('.chat-more[data-id="' + CSS.escape(id) + '"]');
+  if (more) more.setAttribute('aria-expanded', 'true');
+  const rect = (anchor || more).getBoundingClientRect();
+  const mw = Math.max(menu.offsetWidth || 180, 180);
+  const mh = menu.offsetHeight || 52;
+  let left = Math.min(rect.right - mw, window.innerWidth - mw - 8);
+  left = Math.max(8, left);
+  let top = rect.bottom + 4;
+  if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 4);
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+}
+function deleteChat(id) {
+  closeChatMenu();
+  const wasCurrent = chatId === id;
+  chats = chats.filter(chat => chat.id !== id);
+  saveChats();
+  if (wasCurrent) {
+    chatId = null;
+    try { sessionStorage.removeItem('video-studio-active-chat'); } catch {}
+    renderThread();
+  }
+  renderChats();
+  announce('Чат удалён.');
+}
+function deleteAllChats() {
+  closeChatMenu();
+  chats = [];
+  saveChats();
+  chatId = null;
+  try { sessionStorage.removeItem('video-studio-active-chat'); } catch {}
+  renderThread();
+  renderChats();
+  announce('Все чаты удалены.');
+}
+function bindLongPress(el, fn) {
+  let timer = 0, startX = 0, startY = 0, armed = false;
+  const clear = () => { if (timer) { clearTimeout(timer); timer = 0; } };
+  el.addEventListener('pointerdown', event => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    startX = event.clientX;
+    startY = event.clientY;
+    armed = false;
+    clear();
+    timer = setTimeout(() => { armed = true; timer = 0; fn(event); }, 500);
+  });
+  el.addEventListener('pointermove', event => {
+    if (!timer) return;
+    if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) clear();
+  });
+  el.addEventListener('pointerup', clear);
+  el.addEventListener('pointercancel', clear);
+  el.addEventListener('click', event => {
+    if (armed) {
+      event.preventDefault();
+      event.stopPropagation();
+      armed = false;
+    }
+  }, true);
+  el.addEventListener('contextmenu', event => event.preventDefault());
+}
 function showChat(id) {
   chatId = id;
   try {
@@ -125,13 +260,26 @@ $('examples').onclick = event => {
 
 function renderChats() {
   const list = $('chats');
+  closeChatMenu();
   list.replaceChildren();
   if (!chats.length) list.append(node('li', 'empty', 'Пока нет чатов'));
   for (const chat of chats) {
-    const row = node('li');
-    const control = button(chat.title, () => showChat(chat.id), 'chat-item');
+    const row = node('li', 'chat-row');
+    const title = displayChatTitle(chat);
+    const control = button(title, () => showChat(chat.id), 'chat-item');
+    control.title = title;
     control.setAttribute('aria-current', String(chat.id === chatId));
-    row.append(control);
+    const more = button('', event => {
+      event.stopPropagation();
+      openChatMenu(chat.id, event.currentTarget);
+    }, 'chat-more');
+    more.dataset.id = chat.id;
+    more.setAttribute('aria-label', 'Действия чата «' + title + '»');
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.append(icon('more'));
+    bindLongPress(control, event => openChatMenu(chat.id, event.currentTarget || more));
+    row.append(control, more);
     list.append(row);
   }
 }
@@ -201,10 +349,12 @@ function renderGallery() {
     title.title = video.prompt;
     const actions = node('div','video-actions');
     const remove = button('Удалить', () => {
-      removalId = video.id;
-      const confirmation = $('confirm-delete');
-      confirmation.returnValue = 'cancel';
-      confirmation.showModal();
+      openConfirm({
+        title: VIDEO_DELETE_COPY.title,
+        body: VIDEO_DELETE_COPY.body,
+        kind: 'video',
+        id: video.id,
+      });
     });
     remove.setAttribute('aria-label', 'Удалить видео «' + video.prompt + '»');
     actions.append(download(video), remove);
@@ -218,9 +368,19 @@ async function refreshVideos() {
 }
 
 $('confirm-delete').onclose = async () => {
-  const id = removalId;
-  removalId = null;
-  if ($('confirm-delete').returnValue !== 'delete' || !id) return;
+  const action = confirmAction;
+  confirmAction = null;
+  if ($('confirm-delete').returnValue !== 'delete' || !action) return;
+  if (action.kind === 'chat' && action.id) {
+    deleteChat(action.id);
+    return;
+  }
+  if (action.kind === 'chats') {
+    deleteAllChats();
+    return;
+  }
+  const id = action.id;
+  if (action.kind !== 'video' || !id) return;
   try {
     await deleteVideo(id);
     for (const chat of chats) chat.items = chat.items.filter(item => item.id !== id);
@@ -402,7 +562,7 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
   const result = await generate(prompt, seconds, image, {mode});
   let chat = chats.find(row => row.id === target);
   if (!chat) {
-    chat = {id:result.id,title:prompt,items:[]};
+    chat = {id:result.id,title:chatTitleFromPrompt(prompt),items:[]};
     chats.unshift(chat);
   }
   chat.items.push({id:result.id,prompt,seconds,image,mode});
