@@ -147,18 +147,25 @@ function displayChatTitle(chat) {
 let sourceItem = null;
 const selectedVideos = new Set();
 
-function seriesId(item) { return item.seriesId || item.id; }
-
 function versionLabel(chat, item) {
-  const groups = [...new Set(chat.items.map(seriesId))];
-  const versions = chat.items.filter(row => seriesId(row) === seriesId(item));
-  return 'Ролик ' + (groups.indexOf(seriesId(item)) + 1) + ' · версия ' + (versions.indexOf(item) + 1);
+  return 'Версия ' + (chat.items.indexOf(item) + 1);
+}
+
+function activeSource() {
+  const items = currentChat()?.items || [];
+  return sourceItem || items.at(-1);
+}
+
+function renderSource() {
+  const item = activeSource();
+  $('source-selection').hidden = !item;
+  $('clear-source').hidden = !sourceItem;
+  $('source-label').textContent = item ? 'На основе запроса · ' + versionLabel(currentChat(), item) : '';
 }
 
 function selectSource(item) {
   sourceItem = item;
-  $('source-selection').hidden = !item;
-  $('source-label').textContent = item ? 'Новая версия · ' + versionLabel(currentChat(), item) : '';
+  renderSource();
 }
 
 $('clear-source').onclick = () => selectSource(null);
@@ -167,7 +174,7 @@ $('chat-menu-rename').onclick = () => {
   const chat = chats.find(row => row.id === chatMenuId);
   closeChatMenu();
   if (!chat) return;
-  const title = window.prompt('Название проекта', displayChatTitle(chat))?.trim();
+  const title = window.prompt('Название ролика', displayChatTitle(chat))?.trim();
   if (!title) return;
   chat.title = title.slice(0, 100);
   saveChats();
@@ -178,7 +185,7 @@ $('chat-menu-rename').onclick = () => {
 let confirmAction = null;
 const VIDEO_DELETE_COPY = {
   title: 'Удалить видео?',
-  body: 'Файл исчезнет из библиотеки. Запрос и история проекта сохранятся.',
+  body: 'Файл исчезнет из библиотеки. Запрос и история версий сохранятся.',
 };
 function openConfirm({title, body, kind, id}) {
   confirmAction = {kind, id};
@@ -225,6 +232,7 @@ function deleteChat(id) {
   saveChats();
   if (wasCurrent) {
     chatId = null;
+    sourceItem = null;
     try { sessionStorage.removeItem('video-studio-active-chat'); } catch {}
     renderThread();
   }
@@ -236,6 +244,7 @@ function deleteAllChats() {
   chats = [];
   saveChats();
   chatId = null;
+  sourceItem = null;
   try { sessionStorage.removeItem('video-studio-active-chat'); } catch {}
   renderThread();
   renderChats();
@@ -268,8 +277,9 @@ function bindLongPress(el, fn) {
   el.addEventListener('contextmenu', event => event.preventDefault());
 }
 function showChat(id) {
-  if (chatId !== id) selectSource(null);
+  if (chatId !== id) sourceItem = null;
   chatId = id;
+  renderSource();
   try {
     if (id) sessionStorage.setItem('video-studio-active-chat', id);
     else sessionStorage.removeItem('video-studio-active-chat');
@@ -554,11 +564,12 @@ function generationCard(status, id) {
 function renderThread() {
   const thread = $('thread');
   const chat = currentChat();
+  renderSource();
   $('welcome').hidden = Boolean(chat?.items.length);
   thread.replaceChildren();
   if (chat) {
     const overview = node('nav', 'project-overview');
-    overview.setAttribute('aria-label', 'Ролики и версии проекта');
+    overview.setAttribute('aria-label', 'Версии ролика');
     overview.append(node('h1', '', displayChatTitle(chat)));
     const links = node('div', 'video-actions');
     for (const item of chat.items) {
@@ -626,8 +637,7 @@ async function retryItem(item, target = chatId) {
   if (!item) return;
   announce('Отправляю ещё раз…');
   const previous = item.id;
-  const result = await generate(item.prompt, item.seconds, item.image, {mode: item.mode || 'video'});
-  item.seriesId ||= previous;
+  const result = await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video'});
   item.id = result.id;
   saveChats();
   if (previous) activeJobs.delete(previous);
@@ -699,13 +709,19 @@ async function track(id) {
   }
 }
 async function send(prompt, seconds, image, target = chatId, mode = selectedMode, source = null) {
-  const result = await generate(prompt, seconds, image, {mode});
   let chat = chats.find(row => row.id === target);
+  let generationPrompt = prompt;
+  if (source && chat) {
+    const original = chat.items[0].prompt;
+    const context = source === chat.items[0] ? original : original + '\nPrevious version request: ' + source.prompt;
+    generationPrompt = 'Requested change: ' + prompt + '\nVideo context: ' + context;
+  }
+  const result = await generate(generationPrompt, seconds, image, {mode});
   if (!chat) {
     chat = {id:result.id,title:chatTitleFromPrompt(prompt),items:[]};
     chats.unshift(chat);
   }
-  chat.items.push({id:result.id,prompt,seconds,image,mode, ...(source && {seriesId:seriesId(source), previousId:source.id})});
+  chat.items.push({id:result.id,prompt,seconds,image,mode, ...(source && {generationPrompt, previousId:source.id})});
   saveChats();
   if (chatId === target) showChat(chat.id);
   else renderChats();
@@ -720,8 +736,8 @@ $('composer').onsubmit = async event => {
   $('send').disabled = true;
   announce();
   try {
-    const source = sourceItem;
-    await send(prompt, selectedSeconds, attachment?.url || null, chatId, selectedMode, source);
+    const source = activeSource();
+    await send(prompt, selectedSeconds, attachment?.url || source?.image || null, chatId, selectedMode, source);
     if (sourceItem === source) selectSource(null);
     if ($('prompt').value.trim() === prompt) $('prompt').value = '';
     setAttachment(null);

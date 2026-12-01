@@ -33,11 +33,11 @@
           <span class="side-brand">Video Studio</span>
           <button class="icon-button mobile-close" id="close-menu" type="button" aria-label="Закрыть меню"><svg><use href="#i-close"/></svg></button>
         </div>
-        <button id="new-chat" class="new-chat" type="button"><svg><use href="#i-plus"/></svg> Новый проект</button>
+        <button id="new-chat" class="new-chat" type="button"><svg><use href="#i-plus"/></svg> Новый ролик</button>
       </div>
       <div class="side-scroll">
         <section>
-          <h2>Проекты</h2>
+          <h2>Чаты роликов</h2>
           <ul id="chats"></ul>
         </section>
         <section>
@@ -83,8 +83,8 @@
         <form class="composer" id="composer">
           <div class="source-selection" id="source-selection" hidden>
             <span id="source-label"></span>
-            <button class="chip" type="button" id="clear-source">Убрать</button>
-            <small>Будет создан новый ролик по описанию.</small>
+            <button class="chip" type="button" id="clear-source">К последней версии</button>
+            <small>Будет создана новая версия по описанию.</small>
           </div>
           <div id="attachment" class="attachment" hidden>
             <img id="attachment-thumb" alt=""><span id="attachment-name"></span>
@@ -148,7 +148,7 @@
   <dialog id="confirm-delete" aria-labelledby="delete-title">
     <form method="dialog">
       <h2 id="delete-title">Удалить видео?</h2>
-      <p id="delete-body">Оно исчезнет из библиотеки и чата.</p>
+      <p id="delete-body">Файл исчезнет из библиотеки. История версий сохранится.</p>
       <div class="dialog-actions"><button class="plain" value="cancel" autofocus>Отмена</button><button class="solid" value="delete">Удалить</button></div>
     </form>
   </dialog>
@@ -161,7 +161,7 @@
     <div id="viewer-content"></div>
   </dialog>
   <div id="chat-menu" class="chat-menu" hidden role="menu">
-    <button type="button" role="menuitem" id="chat-menu-rename">Переименовать проект</button>
+    <button type="button" role="menuitem" id="chat-menu-rename">Переименовать ролик</button>
     <button type="button" role="menuitem" id="chat-menu-delete">Удалить чат</button>
   </div>
 </body>
