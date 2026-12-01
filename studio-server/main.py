@@ -28,7 +28,7 @@ from assets import parse_asset
 import media_store
 from media_store import archiver
 from gpu_wake import GpuError, enabled as gpu_autosleep_enabled, gpu, media_key, presign_get, rebase_pod_url
-from planner import TEMPLATES, create_plan, timed_seconds
+from planner import TEMPLATES, create_plan, generation_seconds
 
 import httpx
 import psycopg
@@ -919,10 +919,7 @@ async def api_generate(request: Request) -> Any:
 
 
 async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
-    seconds = max(5, int(body.get("seconds") or 5))
-    implied = timed_seconds(body.get("prompt"))
-    if implied > seconds:
-        seconds = implied  # '0-5s … 30-35s' prompt: never cut the last stage off
+    seconds = generation_seconds(body.get("seconds"), body.get("prompt"), locked=bool(body.get("secondsLocked")))
     cost = credit_cost(seconds)
     if gpu_autosleep_enabled():
         # Do not start a paid GPU for an account that cannot generate. Charge nothing
@@ -1028,7 +1025,7 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
                 (job_id, uid, body.get("prompt"), seconds, mode, "queued", "Принято", charged, expected_revenue),
             )
     user = fetch_user(uid)
-    return {"id": job_id, "credits": user["credits"], "unlimited": is_free_email(user.get("email"))}
+    return {"id": job_id, "seconds": seconds, "credits": user["credits"], "unlimited": is_free_email(user.get("email"))}
 
 
 _ENHANCE_REQUESTS: dict[tuple[int, str], tuple[float, "asyncio.Future[Any]"]] = {}

@@ -917,7 +917,7 @@ async function runPlan(item) {
     let prompt = plan.prompt;
     if (plan.scene?.character) prompt += '\nПерсонаж: ' + plan.scene.character;
     if (plan.scene?.room) prompt += '\nКомната: ' + plan.scene.room;
-    await send(prompt, plan.seconds, image, targetId, plan.mode === 'transform' ? 'transform' : 'video', null);
+    await send(prompt, plan.seconds, image, targetId, plan.mode === 'transform' ? 'transform' : 'video', null, {secondsLocked: true});
     item.done = true;
   } catch (error) {
     throw error;
@@ -1243,7 +1243,7 @@ async function track(id) {
   }
 }
 
-async function send(prompt, seconds, image, target = chatId, mode = selectedMode, source = null) {
+async function send(prompt, seconds, image, target = chatId, mode = selectedMode, source = null, options = {}) {
   if (!session.user) throw new Error('Войди через Google, чтобы создать видео.');
   requestsInFlight += 1;
   try {
@@ -1254,7 +1254,7 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     const context = source === chat.items[0] ? original : original + '\nPrevious version request: ' + source.prompt;
     generationPrompt = 'Requested change: ' + prompt + '\nVideo context: ' + context;
   }
-  const result = await generate(generationPrompt, seconds, image, {mode, onWaking: text => announce(text)});
+  const result = await generate(generationPrompt, seconds, image, {mode, secondsLocked: Boolean(options.secondsLocked), onWaking: text => announce(text)});
   if (Number.isFinite(result.credits)) {
     session.credits = result.credits;
     renderAccount();
@@ -1263,7 +1263,8 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     chat = {id:result.id,title:chatTitleFromPrompt(prompt),items:[]};
     chats.unshift(chat);
   }
-  chat.items.push({id:result.id,prompt,seconds,image,mode, ...(source && {generationPrompt, previousId:source.id})});
+  const billedSeconds = Number.isFinite(Number(result.seconds)) ? Number(result.seconds) : seconds;
+  chat.items.push({id:result.id,prompt,seconds:billedSeconds,image,mode, ...(source && {generationPrompt, previousId:source.id})});
   saveChats();
   const sentDraft = read(draftKey(target), '');
   if (sentDraft.trim() === prompt) {

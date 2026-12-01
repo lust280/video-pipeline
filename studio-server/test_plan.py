@@ -155,6 +155,15 @@ def test_timed_prompt_sets_length_and_35_is_not_snapped_to_30():
     assert snap_seconds(7) == 5 and snap_seconds(12) == 10
 
 
+def test_revision_context_does_not_lengthen_the_clip():
+    from planner import generation_seconds, request_portion
+    wrapped = "Requested change: make the door red\nVideo context: " + TIMED_PROMPT
+    assert request_portion(wrapped) == "Requested change: make the door red"
+    assert generation_seconds(5, wrapped) == 5
+    assert generation_seconds(5, TIMED_PROMPT) == 35
+    assert generation_seconds(10, TIMED_PROMPT, locked=True) == 10
+
+
 def test_plan_follows_timed_prompt_even_when_ui_asked_for_30(monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     plan = asyncio.run(create_plan(idea=TIMED_PROMPT, seconds=30))

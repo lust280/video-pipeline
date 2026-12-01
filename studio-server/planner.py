@@ -113,6 +113,28 @@ def timed_seconds(prompt: Any) -> int:
     return min(MAX_SECONDS, int(math.ceil(max(ends) / 5.0)) * 5)
 
 
+def request_portion(prompt: Any) -> str:
+    """The new request only. A revision appends the previous timeline under Video context."""
+    text = str(prompt or "")
+    for marker in ("\nVideo context:", "\nPrevious version request:"):
+        cut = text.find(marker)
+        if cut >= 0:
+            text = text[:cut]
+    return text.strip()
+
+
+def generation_seconds(seconds: Any, prompt: Any, *, locked: bool = False) -> int:
+    """Honor an explicit length. Otherwise a staged prompt can only lengthen the clip, never via old context."""
+    try:
+        chosen = max(5, int(seconds or 5))
+    except (TypeError, ValueError):
+        chosen = 5
+    if locked:
+        return chosen
+    implied = timed_seconds(request_portion(prompt))
+    return implied if implied > chosen else chosen
+
+
 def credits_for(seconds: int) -> int:
     return max(1, math.ceil(max(5, int(seconds or 5)) / 5))
 

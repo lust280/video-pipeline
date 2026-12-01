@@ -80,6 +80,7 @@ export async function generate(prompt, seconds = 5, image = null, options = {}) 
   if (mode && mode !== 'video') body.mode = mode;
   if (options.before) body.before = options.before;
   if (options.after) body.after = options.after;
+  if (options.secondsLocked) body.secondsLocked = true;
   // With GPU auto-sleep the backend answers 202 {state: 'waking'} and charges nothing
   // until the GPU server is up. Show the message and retry the same request.
   const deadline = Date.now() + 20 * 60 * 1000;
@@ -97,7 +98,7 @@ export async function generate(prompt, seconds = 5, image = null, options = {}) 
   }
   if (typeof options.onWaking === 'function') options.onWaking('', 0);
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
-  return {id: result.id, credits: result.credits, unlimited: result.unlimited};
+  return {id: result.id, seconds: result.seconds, credits: result.credits, unlimited: result.unlimited};
 }
 
 export async function gpuStatus() {
