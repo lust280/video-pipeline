@@ -36,7 +36,6 @@ GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "")
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
-WELCOME_CREDITS = int(os.environ.get("WELCOME_CREDITS", "2"))
 GPU_COST_PER_HOUR = float(os.environ.get("GPU_COST_PER_HOUR", "0.89"))
 OWNER_DIR = Path(__file__).resolve().parent
 COOKIE_NAME = "vs_session"
@@ -129,8 +128,8 @@ def signer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(SESSION_SECRET, salt="video-studio-session")
 
 
-def connect():
-    return psycopg.connect(DATABASE_URL, autocommit=True)
+def connect(*, transactional: bool = False):
+    return psycopg.connect(DATABASE_URL, autocommit=not transactional)
 
 
 def ensure_schema() -> None:
@@ -320,6 +319,8 @@ async def auth_google_callback(request: Request, code: str | None = None, state:
     if not google_id:
         raise HTTPException(status_code=502, detail="В профиле Google нет идентификатора.")
     email = info.get("email")
+    if not email or info.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="Подтверди адрес электронной почты в Google.")
     name = info.get("name") or (email.split("@")[0] if email else "Пользователь")
     picture = info.get("picture")
     with connect() as conn:
@@ -335,15 +336,11 @@ async def auth_google_callback(request: Request, code: str | None = None, state:
             else:
                 cur.execute(
                     """INSERT INTO users (google_id, email, name, picture, credits)
-                       VALUES (%s, %s, %s, %s, %s) RETURNING id""",
-                    (google_id, email, name, picture, WELCOME_CREDITS),
+                       VALUES (%s, %s, %s, %s, 0) RETURNING id""",
+                    (google_id, email, name, picture),
                 )
                 user_id = cur.fetchone()[0]
-                if WELCOME_CREDITS:
-                    cur.execute(
-                        "INSERT INTO credit_ledger (user_id, delta, reason) VALUES (%s, %s, %s)",
-                        (user_id, WELCOME_CREDITS, "welcome"),
-                    )
+
     response = RedirectResponse(PUBLIC_BASE_URL + "/", status_code=302)
     set_session(response, user_id)
     response.delete_cookie("vs_oauth_state", path="/")
@@ -377,7 +374,7 @@ async def api_generate(request: Request) -> Any:
     body = await request.json()
     seconds = max(5, int(body.get("seconds") or 5))
     cost = credit_cost(seconds)
-    with connect() as conn:
+    with connect(transactional=True) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT credits, email FROM users WHERE id = %s FOR UPDATE", (uid,))
             row = cur.fetchone()
@@ -462,7 +459,7 @@ async def api_generate(request: Request) -> Any:
 
 
 def _refund(uid: int, amount: int, reason: str) -> None:
-    with connect() as conn:
+    with connect(transactional=True) as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE users SET credits = credits + %s WHERE id = %s", (amount, uid))
             cur.execute(
@@ -632,7 +629,7 @@ async def api_checkout(request: Request) -> dict[str, str]:
     if not STRIPE_SECRET_KEY or not price_id:
         raise HTTPException(
             status_code=503,
-            detail="Оплата ещё не настроена: нужен тестовый ключ Stripe и цены пакетов.",
+            detail="Оплата ещё не настроена: нужен ключ Stripe и цены пакетов.",
         )
     import stripe
     stripe.api_key = STRIPE_SECRET_KEY
@@ -665,31 +662,37 @@ async def api_stripe_webhook(request: Request) -> dict[str, bool]:
         event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
     except Exception:
         raise HTTPException(status_code=400, detail="Неверная подпись webhook.")
-    if event["type"] not in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
+    if not event.get("livemode") or event["type"] not in {
+        "checkout.session.completed", "checkout.session.async_payment_succeeded",
+    }:
         return {"ok": True}
     session = event["data"]["object"]
-    if session.get("payment_status") not in {"paid", "no_payment_required"} and event["type"] != "checkout.session.completed":
+    if session.get("mode") != "payment" or session.get("payment_status") != "paid":
         return {"ok": True}
     metadata = session.get("metadata") or {}
+    pack_id = metadata.get("pack")
+    pack = CREDIT_PACKS.get(pack_id)
+    session_id = session.get("id")
     try:
-        uid = int(metadata.get("user_id") or session.get("client_reference_id") or 0)
-        credits = int(metadata.get("credits") or 0)
+        uid = int(metadata.get("user_id") or 0)
     except (TypeError, ValueError):
         return {"ok": True}
-    session_id = session.get("id")
-    if not uid or credits <= 0 or not session_id:
+    if (uid <= 0 or not session_id or not pack
+            or session.get("client_reference_id") != str(uid)
+            or session.get("amount_total") != pack["amount"]
+            or session.get("currency") != pack["currency"]):
         return {"ok": True}
-    with connect() as conn:
+    credits = pack["credits"]
+    with connect(transactional=True) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM credit_ledger WHERE stripe_session_id = %s", (session_id,))
-            if cur.fetchone():
-                return {"ok": True}
             cur.execute(
                 """INSERT INTO credit_ledger (user_id, delta, reason, stripe_session_id)
-                   VALUES (%s, %s, %s, %s)""",
-                (uid, credits, "stripe:" + str(metadata.get("pack") or "pack"), session_id),
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (stripe_session_id) DO NOTHING RETURNING id""",
+                (uid, credits, "stripe:" + pack_id, session_id),
             )
-            cur.execute("UPDATE users SET credits = credits + %s WHERE id = %s", (credits, uid))
+            if cur.fetchone():
+                cur.execute("UPDATE users SET credits = credits + %s WHERE id = %s", (credits, uid))
     return {"ok": True}
 
 

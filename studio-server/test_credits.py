@@ -116,3 +116,57 @@ def test_summarize_days():
     assert days[0]["revenue"] == 0.75
     assert days[0]["margin"] == 0.69
     assert days[0]["avg_cost_per_5s"] == 0.02
+
+
+def test_generate_guards_and_stripe_ignores_unpaid(monkeypatch):
+    from contextlib import contextmanager
+    import main
+    import stripe
+    from fastapi.testclient import TestClient
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("This request should not contact the GPU or credit a payment")
+
+    monkeypatch.setattr(main, "connect", unexpected)
+    monkeypatch.setattr(main, "pod_request", unexpected)
+    client = TestClient(main.app)
+    assert client.post("/api/generate", json={"prompt": "draft"}).status_code == 401
+    assert client.post("/api/credits/checkout", json={"pack": "start"}).status_code == 401
+    monkeypatch.setattr(main, "require_user", lambda request: 1)
+
+    class ZeroBalance:
+        def execute(self, query, args):
+            assert query.lstrip().startswith("SELECT")
+
+        def fetchone(self):
+            return 0, "customer@example.net"
+
+        def fetchall(self):
+            return []
+
+    class Database:
+        @contextmanager
+        def cursor(self):
+            yield ZeroBalance()
+
+    @contextmanager
+    def connect(*, transactional):
+        assert transactional
+        yield Database()
+
+    monkeypatch.setenv("FREE_EMAILS", "")
+    monkeypatch.setattr(main, "connect", connect)
+    assert client.post("/api/generate", json={"prompt": "draft"}).status_code == 402
+
+    monkeypatch.setattr(main, "connect", unexpected)
+    monkeypatch.setattr(main, "STRIPE_SECRET_KEY", "configured")
+    monkeypatch.setattr(main, "STRIPE_WEBHOOK_SECRET", "configured")
+    event = {
+        "type": "checkout.session.completed", "livemode": True,
+        "data": {"object": {"mode": "payment", "payment_status": "unpaid"}},
+    }
+    monkeypatch.setattr(stripe.Webhook, "construct_event", lambda *args: event)
+    assert client.post("/api/stripe/webhook").status_code == 200
+    event["livemode"] = False
+    event["data"]["object"]["payment_status"] = "paid"
+    assert client.post("/api/stripe/webhook").status_code == 200

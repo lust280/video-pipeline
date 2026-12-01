@@ -22,7 +22,7 @@ uvicorn main:app --host 127.0.0.1 --port 10000
 - `SESSION_SECRET`
 - `PUBLIC_BASE_URL` — `https://video.klarraumapp.com`
 - `POD_API_BASE` — публичный URL API пода
-- `WELCOME_CREDITS` — кредиты новому пользователю (по умолчанию 2)
+- Новые аккаунты начинают с нулевым балансом.
 - `FREE_EMAILS` — список email через запятую; этим аккаунтам генерация без списания кредитов (безлимит)
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` — только тестовый режим
 - `STRIPE_PRICE_START`, `STRIPE_PRICE_CREATOR`, `STRIPE_PRICE_STUDIO` — id цен пакетов Start / Creator / Studio
