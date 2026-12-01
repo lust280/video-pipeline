@@ -32,6 +32,7 @@ from planner import TEMPLATES, create_plan, generation_seconds
 
 import httpx
 import psycopg
+from psycopg.types.json import Json
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -92,6 +93,12 @@ CREATE TABLE IF NOT EXISTS assets (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS assets_user_id_created_at_idx ON assets (user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS workspaces (
+    user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    chats JSONB NOT NULL DEFAULT '[]'::jsonb,
+    drafts JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 CREATE TABLE IF NOT EXISTS credit_ledger (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -672,6 +679,165 @@ async def api_plan(request: Request) -> dict[str, Any]:
         idea=idea, template_id=template_id, seconds=seconds, mode=mode, pipeline=pipeline, scene=scene,
     )
     return {"plan": plan}
+
+
+def _clean_item(item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    item_id = str(item.get("id") or "").strip()[:80]
+    if not item_id:
+        return None
+    clean: dict[str, Any] = {"id": item_id}
+    prompt = item.get("prompt")
+    if isinstance(prompt, str):
+        clean["prompt"] = prompt[:4000]
+    try:
+        if item.get("seconds") is not None:
+            clean["seconds"] = max(1, min(120, int(item.get("seconds"))))
+    except (TypeError, ValueError):
+        pass
+    image = item.get("image")
+    if isinstance(image, str) and image.startswith("data:image/") and len(image) <= 300_000:
+        clean["image"] = image
+    mode = item.get("mode")
+    if mode in {"video", "transform", "enhance"}:
+        clean["mode"] = mode
+    for key in ("generationPrompt", "previousId"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            clean[key] = value[:4000]
+    if item.get("kind") == "plan" and isinstance(item.get("plan"), dict):
+        clean["kind"] = "plan"
+        clean["plan"] = item["plan"]
+    if item.get("deleted") is True:
+        clean["deleted"] = True
+    if item.get("secondsLocked") is True:
+        clean["secondsLocked"] = True
+    if "upscale" in item:
+        clean["upscale"] = bool(item.get("upscale"))
+    if "interpolate" in item:
+        clean["interpolate"] = bool(item.get("interpolate"))
+    if item.get("done") is True:
+        clean["done"] = True
+    stills = item.get("stills")
+    if isinstance(stills, list):
+        clean["stills"] = [url for url in stills if isinstance(url, str) and len(url) < 2000][:8]
+    return clean
+
+
+def _clean_chats(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    chats = []
+    seen = set()
+    for chat in raw[:200]:
+        if not isinstance(chat, dict):
+            continue
+        chat_id = str(chat.get("id") or "").strip()[:80]
+        if not chat_id or chat_id in seen:
+            continue
+        seen.add(chat_id)
+        items = []
+        item_ids = set()
+        for item in (chat.get("items") or [])[:100]:
+            clean = _clean_item(item)
+            if not clean or clean["id"] in item_ids:
+                continue
+            item_ids.add(clean["id"])
+            items.append(clean)
+        chats.append({
+            "id": chat_id,
+            "title": str(chat.get("title") or "")[:120],
+            "items": items,
+        })
+    return chats
+
+
+def _clean_drafts(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    drafts = {}
+    for key, value in list(raw.items())[:50]:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        drafts[str(key)[:80]] = value[:4000]
+    return drafts
+
+
+def merge_workspaces(base_chats: Any, base_drafts: Any, extra_chats: Any, extra_drafts: Any) -> tuple[list, dict]:
+    """Keep every chat and item from both copies. The same id is not stored twice."""
+    chats = _clean_chats(base_chats)
+    by_id = {chat["id"]: chat for chat in chats}
+    for chat in _clean_chats(extra_chats):
+        current = by_id.get(chat["id"])
+        if not current:
+            by_id[chat["id"]] = chat
+            continue
+        have = {item["id"] for item in current["items"]}
+        for item in chat["items"]:
+            if item["id"] not in have:
+                current["items"].append(item)
+                have.add(item["id"])
+        if not current.get("title") and chat.get("title"):
+            current["title"] = chat["title"]
+    drafts = _clean_drafts(base_drafts)
+    drafts.update(_clean_drafts(extra_drafts))
+    return list(by_id.values()), drafts
+
+
+def _load_workspace(uid: int) -> tuple[list, dict]:
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT chats, drafts FROM workspaces WHERE user_id = %s", (uid,))
+            row = cur.fetchone()
+    if not row:
+        return [], {}
+    chats, drafts = row
+    return chats if isinstance(chats, list) else [], drafts if isinstance(drafts, dict) else {}
+
+
+def _save_workspace(uid: int, chats: list, drafts: dict) -> None:
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO workspaces (user_id, chats, drafts)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (user_id) DO UPDATE
+                   SET chats = EXCLUDED.chats, drafts = EXCLUDED.drafts, updated_at = NOW()""",
+                (uid, Json(chats), Json(drafts)),
+            )
+
+
+@app.get("/api/workspace")
+def api_workspace(request: Request) -> dict[str, Any]:
+    uid = require_user(request)
+    chats, drafts = _load_workspace(uid)
+    return {"chats": chats, "drafts": drafts}
+
+
+@app.put("/api/workspace")
+async def api_workspace_save(request: Request) -> dict[str, Any]:
+    uid = require_user(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        body = {}
+    chats = _clean_chats(body.get("chats"))
+    drafts = _clean_drafts(body.get("drafts"))
+    _save_workspace(uid, chats, drafts)
+    return {"chats": chats, "drafts": drafts}
+
+
+@app.post("/api/workspace/migrate")
+async def api_workspace_migrate(request: Request) -> dict[str, Any]:
+    """Fold this device's guest or older copy into the account. Repeating it does not duplicate."""
+    uid = require_user(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        body = {}
+    current_chats, current_drafts = _load_workspace(uid)
+    chats, drafts = merge_workspaces(current_chats, current_drafts, body.get("chats"), body.get("drafts"))
+    _save_workspace(uid, chats, drafts)
+    return {"chats": chats, "drafts": drafts}
 
 
 @app.get("/api/assets")
@@ -1459,8 +1625,9 @@ async def api_videos(request: Request) -> Any:
             "imageUrl": row[8],
             "source_id": row[9],
         }
-        if item["state"] == "done" and item["url"]:
-            videos.append(rewrite_media(item))
+        if item["url"]:
+            item = rewrite_media(item)
+        videos.append(item)
     return videos
 
 

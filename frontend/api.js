@@ -148,6 +148,20 @@ export async function getVideo(id) {
   return video || null;
 }
 
+export async function getWorkspace() {
+  const data = await request('/workspace', {retries: 1});
+  return {chats: Array.isArray(data?.chats) ? data.chats : [], drafts: data?.drafts && typeof data.drafts === 'object' ? data.drafts : {}};
+}
+
+export async function saveWorkspace(body) {
+  return request('/workspace', {method: 'PUT', body: JSON.stringify(body), retries: 1});
+}
+
+export async function migrateWorkspace(body) {
+  const data = await request('/workspace/migrate', {method: 'POST', body: JSON.stringify(body), retries: 1});
+  return {chats: Array.isArray(data?.chats) ? data.chats : [], drafts: data?.drafts && typeof data.drafts === 'object' ? data.drafts : {}};
+}
+
 export async function listVideos() {
   const videos = await request('/videos');
   return Array.isArray(videos) ? videos : [];

@@ -1,4 +1,4 @@
-import {generate, enhanceVideo, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset} from './api.js';
+import {generate, enhanceVideo, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset, getWorkspace, saveWorkspace, migrateWorkspace} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -190,20 +190,107 @@ function currentChat() { return chats.find(chat => chat.id === chatId); }
 function userKey(key) {
   return key + ':' + session.user.id;
 }
-function saveChats() { write(userKey(CHAT_KEY), chats); }
+let drafts = {};
+let workspaceReady = false;
+let workspaceTimer = null;
+function saveChats() {
+  write(userKey(CHAT_KEY), chats);
+  scheduleWorkspaceSave();
+}
 function draftKey(id) {
   return userKey(DRAFT_KEY) + (id ? ':chat:' + id : ':new');
 }
+function draftId() { return chatId || 'new'; }
 function saveDraft() {
   if (!session.user) return;
   const text = $('prompt').value;
-  if (text) write(draftKey(chatId), text);
-  else {
+  const key = draftId();
+  if (text) {
+    drafts[key] = text;
+    write(draftKey(chatId), text);
+  } else {
+    delete drafts[key];
     try { localStorage.removeItem(draftKey(chatId)); } catch {}
   }
+  scheduleWorkspaceSave();
 }
 function loadDraft() {
-  $('prompt').value = session.user ? read(draftKey(chatId), '') : '';
+  $('prompt').value = session.user ? (drafts[draftId()] || '') : '';
+}
+function scheduleWorkspaceSave() {
+  if (!workspaceReady || !session.user) return;
+  clearTimeout(workspaceTimer);
+  workspaceTimer = setTimeout(() => { pushWorkspace().catch(() => {}); }, 400);
+}
+async function pushWorkspace() {
+  if (!workspaceReady || !session.user) return;
+  await saveWorkspace({chats, drafts});
+}
+function localChats() {
+  const rows = [];
+  const keys = [userKey(CHAT_KEY)];
+  if (!read('video-studio-guest-migrated', false)) keys.unshift('video-studio-chats', 'video-studio-demo-chats-v1');
+  for (const key of keys) {
+    const saved = read(key, []);
+    if (Array.isArray(saved)) rows.push(...saved);
+  }
+  return rows;
+}
+function localDrafts() {
+  const saved = {};
+  try {
+    const prefix = userKey(DRAFT_KEY);
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key || !key.startsWith(prefix)) continue;
+      const id = key.includes(':chat:') ? key.split(':chat:').pop() : 'new';
+      const value = read(key, '');
+      if (typeof value === 'string' && value) saved[id] = value;
+    }
+  } catch {}
+  return saved;
+}
+async function loadWorkspace() {
+  let remote = null;
+  try { remote = await getWorkspace(); }
+  catch { remote = null; }
+  const mine = localChats();
+  const deviceDrafts = localDrafts();
+  let importedGuest = read('video-studio-guest-migrated', false);
+  if (remote && (mine.length || Object.keys(deviceDrafts).length)) {
+    try {
+      remote = await migrateWorkspace({chats: mine, drafts: deviceDrafts});
+      importedGuest = true;
+    } catch { /* Keep the copy the server already returned. */ }
+  } else if (remote) {
+    importedGuest = true;
+  }
+  if (!remote) {
+    chats = mine;
+    drafts = deviceDrafts;
+    workspaceReady = false;
+    return;
+  }
+  chats = remote.chats;
+  drafts = remote.drafts;
+  write(userKey(CHAT_KEY), chats);
+  if (importedGuest) write('video-studio-guest-migrated', true);
+  workspaceReady = true;
+}
+function adoptServerVideos(all) {
+  const known = new Set(chats.flatMap(chat => (chat.items || []).map(item => item.id)));
+  let added = false;
+  for (const video of all) {
+    if (!video?.id || known.has(video.id)) continue;
+    chats.unshift({
+      id: video.id,
+      title: chatTitleFromPrompt(video.prompt),
+      items: [{id: video.id, prompt: video.prompt || 'Видео', seconds: video.seconds, mode: video.mode || 'video'}],
+    });
+    known.add(video.id);
+    added = true;
+  }
+  if (added) saveChats();
 }
 $('prompt').addEventListener('input', saveDraft);
 function chatTitleFromPrompt(text) {
@@ -555,9 +642,12 @@ function renderGallery() {
   }
 }
 async function refreshVideos() {
-  videos = new Map((await listVideos()).map(video => [video.id, video]));
+  const all = await listVideos();
+  const list = Array.isArray(all) ? all : [];
+  videos = new Map(list.filter(video => video.state === 'done' && video.url).map(video => [video.id, video]));
   for (const id of selectedVideos) if (!videos.has(id)) selectedVideos.delete(id);
   renderGallery();
+  return list;
 }
 
 $('select-all-videos').onclick = () => {
@@ -1906,7 +1996,7 @@ async function initialize() {
     renderThread();
     return;
   }
-  chats = read(userKey(CHAT_KEY), []);
+  await loadWorkspace();
   try { chatId = sessionStorage.getItem(userKey('video-studio-active-chat')); } catch {}
   if (!currentChat()) chatId = null;
   loadDraft();
@@ -1927,7 +2017,8 @@ async function initialize() {
   if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
   if (new URLSearchParams(location.search).get('credits') === 'cancel') announce('Оплата отменена.');
   try {
-    await refreshVideos();
+    const allVideos = await refreshVideos();
+    adoptServerVideos(allVideos || []);
     const migrationKey = userKey('video-studio-history-migrated');
     if (!read(migrationKey, false)) {
       const knownIds = new Set(chats.flatMap(chat => chat.items.map(item => item.id)));
@@ -1956,6 +2047,12 @@ $('menu-director').onclick = () => {
   setPlusMenu(false);
 };
 $('burger-director').onclick = () => setFilmMode(filmMode === 'director' ? 'clip' : 'director');
+$('burger-templates-toggle').onclick = () => {
+  const box = $('burger-templates');
+  const open = box.hidden;
+  box.hidden = !open;
+  $('burger-templates-toggle').setAttribute('aria-expanded', String(open));
+};
 mountPlanTemplates($('plus-templates'));
 mountPlanTemplates($('burger-templates'));
 async function refreshAssets() {
