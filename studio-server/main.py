@@ -101,6 +101,16 @@ def credit_cost(seconds: int) -> int:
     return max(1, math.ceil(max(5, int(seconds or 5)) / 5))
 
 
+def stripe_livemode_allowed(livemode: Any, secret_key: str) -> bool:
+    """Match the Stripe key to the event. Test keys only see livemode false."""
+    key = secret_key or ""
+    if key.startswith(("sk_test_", "rk_test_")):
+        return livemode is False
+    if key.startswith(("sk_live_", "rk_live_")):
+        return livemode is True
+    return livemode is True
+
+
 def session_id_suffix(session_id: str | None, length: int = 8) -> str:
     text = str(session_id or "").strip()
     if len(text) <= length:
@@ -737,9 +747,11 @@ async def api_stripe_webhook(request: Request) -> dict[str, bool]:
         event = stripe.Webhook.construct_event(payload, signature, STRIPE_WEBHOOK_SECRET)
     except Exception:
         raise HTTPException(status_code=400, detail="Неверная подпись webhook.")
-    if not event.get("livemode") or event["type"] not in {
+    if event["type"] not in {
         "checkout.session.completed", "checkout.session.async_payment_succeeded",
     }:
+        return {"ok": True}
+    if not stripe_livemode_allowed(event.get("livemode"), STRIPE_SECRET_KEY):
         return {"ok": True}
     session = event["data"]["object"]
     if session.get("mode") != "payment" or session.get("payment_status") != "paid":

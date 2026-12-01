@@ -8,6 +8,7 @@ from main import (
     public_user,
     payment_from_ledger,
     payments_from_ledger,
+    stripe_livemode_allowed,
 )
 from costs import (
     avg_cost_per_5s,
@@ -210,3 +211,46 @@ def test_generate_guards_and_stripe_ignores_unpaid(monkeypatch):
     event["livemode"] = False
     event["data"]["object"]["payment_status"] = "paid"
     assert client.post("/api/stripe/webhook").status_code == 200
+    assert stripe_livemode_allowed(False, "sk_test_123")
+    assert not stripe_livemode_allowed(True, "sk_test_123")
+    assert stripe_livemode_allowed(True, "sk_live_123")
+    assert not stripe_livemode_allowed(False, "sk_live_123")
+    assert not stripe_livemode_allowed(False, "configured")
+
+    queries = []
+
+    class Recording:
+        def execute(self, query, args):
+            queries.append((query, args))
+            self.query = query
+
+        def fetchone(self):
+            if "RETURNING" in self.query:
+                return (1,)
+            return None
+
+    class RecordingDatabase:
+        @contextmanager
+        def cursor(self):
+            yield Recording()
+
+    @contextmanager
+    def recording_connect(*, transactional=False):
+        assert transactional
+        yield RecordingDatabase()
+
+    monkeypatch.setattr(main, "connect", recording_connect)
+    monkeypatch.setattr(main, "STRIPE_SECRET_KEY", "sk_test_123")
+    event["data"]["object"] = {
+        "mode": "payment",
+        "payment_status": "paid",
+        "id": "cs_test_paid12345678",
+        "client_reference_id": "7",
+        "amount_total": 799,
+        "currency": "usd",
+        "metadata": {"user_id": "7", "pack": "start", "credits": "20"},
+    }
+    assert client.post("/api/stripe/webhook").status_code == 200
+    inserted = [args for query, args in queries if "INSERT INTO credit_ledger" in query]
+    assert inserted == [(7, 20, "stripe:start", "cs_test_paid12345678")]
+    assert any("UPDATE users SET credits" in query for query, _args in queries)
