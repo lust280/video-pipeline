@@ -134,3 +134,29 @@ def test_plan_endpoint_does_not_bill(monkeypatch):
     assert plan["credits"] == credit_cost(plan["seconds"])
     assert plan["pipeline"] == "clip"
     assert os.environ.get("LLM_API_KEY", "") != "sk-live"
+
+
+TIMED_PROMPT = (
+    "35-second vertical video.\n0-5s: wrecked house.\n5-10s: trash disappears.\n10-15s: new roof.\n"
+    "15-20s: siding painted.\n20-25s: concrete driveway.\n25-30s: green lawn.\n30-35s: drone shot rises."
+)
+
+
+def test_timed_prompt_sets_length_and_35_is_not_snapped_to_30():
+    from planner import timed_seconds
+    assert timed_seconds(TIMED_PROMPT) == 35
+    assert timed_seconds("0-5 с: а. 5-12 с: б.") == 15  # rounded up to 5
+    assert timed_seconds("0-5s: a. 5-100s: b") == 0  # a 95 s stage is not a timeline stage
+    assert timed_seconds("просто ремонт, 10-15 минут") == 0
+    assert timed_seconds("0-90 s: a. 90-120 s: b") == 0
+    assert timed_seconds("0-30s: a. 30-60s: b. 60-90s: c") == 60  # capped
+    assert snap_seconds(35) == 35
+    assert snap_seconds(25) == 25
+    assert snap_seconds(7) == 5 and snap_seconds(12) == 10
+
+
+def test_plan_follows_timed_prompt_even_when_ui_asked_for_30(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    plan = asyncio.run(create_plan(idea=TIMED_PROMPT, seconds=30))
+    assert plan["seconds"] == 35
+    assert plan["clips"] == plan["credits"] == credit_cost(35) == 7

@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import os
 from typing import Any
 
 import httpx
 
-ALLOWED_SECONDS = (5, 10, 15, 30, 60)
+ALLOWED_SECONDS = tuple(range(5, 61, 5))  # every 5 s clip count; 35 s etc. must not snap to 30
+MAX_SECONDS = 60
 GENERATION_MODES = {"video", "transform"}
 PIPELINE_CLIP = "clip"
 
@@ -92,6 +94,25 @@ def snap_seconds(value: Any) -> int:
     return min(ALLOWED_SECONDS, key=lambda item: abs(item - max(5, seconds)))
 
 
+_TIMED_STAGE = re.compile(
+    r"(?:^|[\s(;.])(\d{1,3})\s*(?:с|s|сек\w*|sec\w*)?\s*[-–—]\s*(\d{1,3})\s*(?:с|s|сек\w*|sec\w*)?\s*\)?\s*[:—–-]",
+    re.IGNORECASE,
+)
+
+
+def timed_seconds(prompt: Any) -> int:
+    """Length implied by timed stages like '0-5s: ... 30-35s: ...': last end, rounded up to 5 s, capped.
+    0 when the prompt has fewer than two timed stages."""
+    ends = []
+    for match in _TIMED_STAGE.finditer(str(prompt or "")):
+        start, end = int(match.group(1)), int(match.group(2))
+        if 0 < end - start <= 30:
+            ends.append(end)
+    if len(ends) < 2:
+        return 0
+    return min(MAX_SECONDS, int(math.ceil(max(ends) / 5.0)) * 5)
+
+
 def credits_for(seconds: int) -> int:
     return max(1, math.ceil(max(5, int(seconds or 5)) / 5))
 
@@ -112,7 +133,7 @@ def _plan(
     template: str | None,
     source: str,
 ) -> dict[str, Any]:
-    duration = snap_seconds(seconds)
+    duration = snap_seconds(max(int(seconds or 0), timed_seconds(prompt)))
     clean_mode = mode if mode in GENERATION_MODES else "video"
     clean_stages = [str(step).strip() for step in stages if str(step).strip()][:6]
     if len(clean_stages) < 2:
@@ -246,7 +267,7 @@ async def llm_plan(idea: str, fallback: dict[str, Any]) -> dict[str, Any] | None
     base = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     system = (
         "Составь план короткого ролика. Верни только JSON с полями "
-        "title, seconds (5, 10, 15, 30 или 60), stages (массив коротких фраз), "
+        "title, seconds (кратно 5, от 5 до 60; если в запросе есть этапы вида «0-5 с: … 30-35 с: …», то последняя граница), stages (массив коротких фраз), "
         "before, after, prompt, mode (video или transform). "
         "mode=transform только для «было → стало». Не добавляй mode=director."
     )
@@ -293,6 +314,10 @@ async def create_plan(
     else:
         fallback = template_plan_for_idea(idea, seconds=seconds, mode=mode)
         plan = await llm_plan(idea, fallback) or fallback
+    implied = timed_seconds(idea) or timed_seconds(plan.get("prompt"))
+    if implied and implied > int(plan.get("seconds") or 0):
+        plan["seconds"] = implied  # the prompt's own timeline wins over a smaller snapped length
+        plan["clips"] = plan["credits"] = credits_for(implied)
     if isinstance(scene, dict) and scene.get("assetId"):
         plan["scene"] = {
             "assetId": scene.get("assetId"),
