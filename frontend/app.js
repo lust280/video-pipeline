@@ -192,6 +192,7 @@ function userKey(key) {
 }
 let drafts = {};
 let workspaceReady = false;
+let workspaceUpdatedAt = null;
 let workspaceTimer = null;
 function saveChats() {
   write(userKey(CHAT_KEY), chats);
@@ -224,13 +225,25 @@ function scheduleWorkspaceSave() {
 }
 async function pushWorkspace() {
   if (!workspaceReady || !session.user) return;
-  await saveWorkspace({chats, drafts});
+  const result = await saveWorkspace({chats, drafts, updatedAt: workspaceUpdatedAt});
+  if (result?.conflict) {
+    const typing = $('prompt').value;
+    const key = draftId();
+    chats = result.chats;
+    drafts = result.drafts || {};
+    if (typing) drafts[key] = typing;
+    workspaceUpdatedAt = result.updatedAt;
+    write(userKey(CHAT_KEY), chats);
+    renderChats();
+    renderThread();
+    return;
+  }
+  workspaceUpdatedAt = result?.updatedAt || workspaceUpdatedAt;
 }
-function localChats() {
+function guestChats() {
+  if (read(userKey('workspace-synced'), false)) return [];
   const rows = [];
-  const keys = [userKey(CHAT_KEY)];
-  if (!read('video-studio-guest-migrated', false)) keys.unshift('video-studio-chats', 'video-studio-demo-chats-v1');
-  for (const key of keys) {
+  for (const key of ['video-studio-chats', 'video-studio-demo-chats-v1', userKey(CHAT_KEY)]) {
     const saved = read(key, []);
     if (Array.isArray(saved)) rows.push(...saved);
   }
@@ -254,34 +267,32 @@ async function loadWorkspace() {
   let remote = null;
   try { remote = await getWorkspace(); }
   catch { remote = null; }
-  const mine = localChats();
-  const deviceDrafts = localDrafts();
-  let importedGuest = read('video-studio-guest-migrated', false);
+  const synced = read(userKey('workspace-synced'), false);
+  const mine = synced ? [] : guestChats();
+  const deviceDrafts = synced ? {} : localDrafts();
   if (remote && (mine.length || Object.keys(deviceDrafts).length)) {
-    try {
-      remote = await migrateWorkspace({chats: mine, drafts: deviceDrafts});
-      importedGuest = true;
-    } catch { /* Keep the copy the server already returned. */ }
-  } else if (remote) {
-    importedGuest = true;
+    try { remote = await migrateWorkspace({chats: mine, drafts: deviceDrafts}); }
+    catch { /* Keep the copy the server already returned. */ }
   }
   if (!remote) {
-    chats = mine;
+    chats = read(userKey(CHAT_KEY), []);
     drafts = deviceDrafts;
     workspaceReady = false;
     return;
   }
   chats = remote.chats;
   drafts = remote.drafts;
+  workspaceUpdatedAt = remote.updatedAt || null;
   write(userKey(CHAT_KEY), chats);
-  if (importedGuest) write('video-studio-guest-migrated', true);
+  write(userKey('workspace-synced'), true);
   workspaceReady = true;
 }
 function adoptServerVideos(all) {
   const known = new Set(chats.flatMap(chat => (chat.items || []).map(item => item.id)));
+  const settled = new Set(['done', 'failed', 'error', 'cancelled', 'canceled']);
   let added = false;
   for (const video of all) {
-    if (!video?.id || known.has(video.id)) continue;
+    if (!video?.id || known.has(video.id) || settled.has(video.state)) continue;
     chats.unshift({
       id: video.id,
       title: chatTitleFromPrompt(video.prompt),

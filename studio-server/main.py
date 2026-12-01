@@ -501,16 +501,43 @@ TRACK_EVERY_S = 20
 
 
 def _running_jobs() -> list[tuple[str, int, str | None]]:
-    """Jobs the database still shows as unfinished: (id, user id, mode). Recent ones only."""
+    """Jobs the database still shows as unfinished: (id, user id, mode). Recent ones only.
+
+    A row marked done with no file URL is unfinished too: the status arrived before the file.
+    """
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, user_id, mode FROM videos WHERE state NOT IN ('done', 'error', 'failed', 'cancelled', 'canceled') "
-                "AND COALESCE(updated_at, started_at, created_at) > NOW() - make_interval(hours => %s) "
-                "ORDER BY created_at DESC LIMIT 50",
+                """SELECT id, user_id, mode FROM videos
+                   WHERE (
+                     state NOT IN ('done', 'error', 'failed', 'cancelled', 'canceled')
+                     OR (state = 'done' AND COALESCE(url, '') = '')
+                   )
+                   AND COALESCE(updated_at, started_at, created_at) > NOW() - make_interval(hours => %s)
+                   ORDER BY created_at DESC LIMIT 50""",
                 (TRACK_MAX_AGE_HOURS,),
             )
             return [(row[0], int(row[1]), row[2]) for row in cur.fetchall()]
+
+
+async def _store_ready_video(uid: int, job_id: str, status: dict[str, Any], *, media_id: str | None = None) -> bool:
+    """Write done only after the pod returns a file URL. Otherwise the row stays unfinished."""
+    if status.get("state") != "done":
+        await asyncio.to_thread(_update_video_from_status, job_id, status)
+        return False
+    try:
+        video_res = await pod_request("GET", "/video/" + job_id)
+        payload = video_res.json() if video_res.status_code == 200 and video_res.content else {}
+    except (httpx.HTTPError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict) or not payload.get("url"):
+        waiting = dict(status)
+        waiting["state"] = "finishing"
+        await asyncio.to_thread(_update_video_from_status, job_id, waiting)
+        return False
+    await asyncio.to_thread(_save_pod_video, uid, job_id, payload)
+    _schedule_archive(job_id, status.get("parts"), media_id=media_id)
+    return True
 
 
 async def _track_once() -> int:
@@ -525,7 +552,7 @@ async def _track_once() -> int:
             if mode == "enhance":
                 video = await asyncio.to_thread(_load_video, uid, job_id)
                 if video:
-                    await _enhance_poll(uid, job_id, video)
+                    await _enhance_poll(uid, job_id, video, missing_ok=True)
                 continue
             res = await pod_request("GET", "/status/" + job_id)
             if res.status_code != 200:
@@ -533,12 +560,7 @@ async def _track_once() -> int:
             data = res.json()
             if not isinstance(data, dict):
                 continue
-            await asyncio.to_thread(_update_video_from_status, job_id, data)
-            if data.get("state") == "done":
-                video_res = await pod_request("GET", "/video/" + job_id)
-                if video_res.status_code == 200:
-                    await asyncio.to_thread(_save_pod_video, uid, job_id, video_res.json() or {})
-                    _schedule_archive(job_id, data.get("parts"))
+            await _store_ready_video(uid, job_id, data)
         except (PodAsleep, httpx.HTTPError, ValueError, HTTPException):
             continue
         except Exception:
@@ -786,34 +808,38 @@ def merge_workspaces(base_chats: Any, base_drafts: Any, extra_chats: Any, extra_
     return list(by_id.values()), drafts
 
 
-def _load_workspace(uid: int) -> tuple[list, dict]:
+def _load_workspace(uid: int) -> tuple[list, dict, str | None]:
     with connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT chats, drafts FROM workspaces WHERE user_id = %s", (uid,))
+            cur.execute("SELECT chats, drafts, updated_at FROM workspaces WHERE user_id = %s", (uid,))
             row = cur.fetchone()
     if not row:
-        return [], {}
-    chats, drafts = row
-    return chats if isinstance(chats, list) else [], drafts if isinstance(drafts, dict) else {}
+        return [], {}, None
+    chats, drafts, updated_at = row
+    stamp = updated_at.isoformat() if updated_at is not None else None
+    return chats if isinstance(chats, list) else [], drafts if isinstance(drafts, dict) else {}, stamp
 
 
-def _save_workspace(uid: int, chats: list, drafts: dict) -> None:
+def _save_workspace(uid: int, chats: list, drafts: dict) -> str | None:
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """INSERT INTO workspaces (user_id, chats, drafts)
                    VALUES (%s, %s, %s)
                    ON CONFLICT (user_id) DO UPDATE
-                   SET chats = EXCLUDED.chats, drafts = EXCLUDED.drafts, updated_at = NOW()""",
+                   SET chats = EXCLUDED.chats, drafts = EXCLUDED.drafts, updated_at = NOW()
+                   RETURNING updated_at""",
                 (uid, Json(chats), Json(drafts)),
             )
+            row = cur.fetchone()
+    return row[0].isoformat() if row and row[0] is not None else None
 
 
 @app.get("/api/workspace")
 def api_workspace(request: Request) -> dict[str, Any]:
     uid = require_user(request)
-    chats, drafts = _load_workspace(uid)
-    return {"chats": chats, "drafts": drafts}
+    chats, drafts, updated_at = _load_workspace(uid)
+    return {"chats": chats, "drafts": drafts, "updatedAt": updated_at}
 
 
 @app.put("/api/workspace")
@@ -824,8 +850,12 @@ async def api_workspace_save(request: Request) -> dict[str, Any]:
         body = {}
     chats = _clean_chats(body.get("chats"))
     drafts = _clean_drafts(body.get("drafts"))
-    _save_workspace(uid, chats, drafts)
-    return {"chats": chats, "drafts": drafts}
+    current_chats, current_drafts, stamp = _load_workspace(uid)
+    client_stamp = body.get("updatedAt")
+    if stamp and client_stamp != stamp:
+        return {"conflict": True, "chats": current_chats, "drafts": current_drafts, "updatedAt": stamp}
+    updated_at = _save_workspace(uid, chats, drafts)
+    return {"chats": chats, "drafts": drafts, "updatedAt": updated_at}
 
 
 @app.post("/api/workspace/migrate")
@@ -835,10 +865,10 @@ async def api_workspace_migrate(request: Request) -> dict[str, Any]:
     body = await request.json()
     if not isinstance(body, dict):
         body = {}
-    current_chats, current_drafts = _load_workspace(uid)
+    current_chats, current_drafts, _stamp = _load_workspace(uid)
     chats, drafts = merge_workspaces(current_chats, current_drafts, body.get("chats"), body.get("drafts"))
-    _save_workspace(uid, chats, drafts)
-    return {"chats": chats, "drafts": drafts}
+    updated_at = _save_workspace(uid, chats, drafts)
+    return {"chats": chats, "drafts": drafts, "updatedAt": updated_at}
 
 
 @app.get("/api/assets")
@@ -1328,12 +1358,15 @@ def _fail_enhance(uid: int, job_id: str, message: str) -> None:
                 )
 
 
-async def _enhance_poll(uid: int, job_id: str, video: dict[str, Any]) -> dict[str, Any]:
+async def _enhance_poll(uid: int, job_id: str, video: dict[str, Any], *, missing_ok: bool = False) -> dict[str, Any]:
     try:
         res = await pod_request("GET", "/postprocess/" + job_id)
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="Не удалось получить статус улучшения.")
     if res.status_code == 404:
+        # A restart can briefly forget the job. The background tracker must not refund that.
+        if missing_ok:
+            return {"id": job_id, "state": video.get("state") or "queued", "mode": "enhance"}
         _fail_enhance(uid, job_id, "Задача улучшения не найдена.")
         raise HTTPException(status_code=404, detail="Задача улучшения не найдена.")
     if res.status_code >= 400:
@@ -1523,12 +1556,10 @@ async def api_status(request: Request, job_id: str) -> Any:
     if res.status_code >= 400:
         raise HTTPException(status_code=res.status_code, detail="Не удалось получить статус.")
     data = res.json()
-    _update_video_from_status(job_id, data)
     if isinstance(data, dict) and data.get("state") == "done":
-        video_res = await pod_request("GET", "/video/" + job_id)
-        if video_res.status_code == 200:
-            _save_pod_video(uid, job_id, video_res.json() or {})
-            _schedule_archive(job_id, data.get("parts"))
+        await _store_ready_video(uid, job_id, data)
+    elif isinstance(data, dict):
+        _update_video_from_status(job_id, data)
     if isinstance(data, dict) and data.get("partUrls"):
         data = dict(data)
         data["partUrls"] = [f"/api/media/{job_id}/part/{index + 1}" for index, _ in enumerate(data["partUrls"])]
@@ -1584,10 +1615,11 @@ async def api_video(request: Request, job_id: str) -> Any:
     video = _load_video(uid, job_id)
     if not video:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
-    if video.get("mode") == "enhance" and video.get("state") != "done":
+    needs_file = video.get("state") != "done" or not video.get("url")
+    if video.get("mode") == "enhance" and needs_file:
         await _enhance_poll(uid, job_id, video)
         video = _load_video(uid, job_id) or video
-    elif video.get("state") != "done":
+    elif needs_file:
         res = await pod_request("GET", "/video/" + job_id)
         if res.status_code == 200:
             data = res.json() or {}

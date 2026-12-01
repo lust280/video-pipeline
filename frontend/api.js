@@ -150,7 +150,12 @@ export async function getVideo(id) {
 
 export async function getWorkspace() {
   const data = await request('/workspace', {retries: 1});
-  return {chats: Array.isArray(data?.chats) ? data.chats : [], drafts: data?.drafts && typeof data.drafts === 'object' ? data.drafts : {}};
+  return {
+    chats: Array.isArray(data?.chats) ? data.chats : [],
+    drafts: data?.drafts && typeof data.drafts === 'object' ? data.drafts : {},
+    updatedAt: data?.updatedAt || null,
+    conflict: Boolean(data?.conflict),
+  };
 }
 
 export async function saveWorkspace(body) {
@@ -159,7 +164,11 @@ export async function saveWorkspace(body) {
 
 export async function migrateWorkspace(body) {
   const data = await request('/workspace/migrate', {method: 'POST', body: JSON.stringify(body), retries: 1});
-  return {chats: Array.isArray(data?.chats) ? data.chats : [], drafts: data?.drafts && typeof data.drafts === 'object' ? data.drafts : {}};
+  return {
+    chats: Array.isArray(data?.chats) ? data.chats : [],
+    drafts: data?.drafts && typeof data.drafts === 'object' ? data.drafts : {},
+    updatedAt: data?.updatedAt || null,
+  };
 }
 
 export async function listVideos() {
