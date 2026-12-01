@@ -51,6 +51,12 @@ def render_wan(manifest, output, settings, job_id, progress, cancelled):
     missing = {n["class_type"] for n in workflow.values()} - info.keys()
     if missing:
         raise RenderError("RunPod ComfyUI is missing nodes: " + ", ".join(sorted(missing)))
+    save = info["SaveVideo"].get("input", {})
+    accepted = set(save.get("required", {})) | set(save.get("optional", {}))
+    if "codec" not in accepted:
+        codec = workflow["83"]["inputs"].pop("codec")
+        if "format.codec" in accepted:
+            workflow["83"]["inputs"]["format.codec"] = codec
     missing_weights = missing_models(workflow, info)
     if missing_weights:
         raise RenderError("RunPod ComfyUI is missing model files: " + "; ".join(missing_weights))
