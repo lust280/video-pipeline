@@ -31,7 +31,7 @@ let theme = read(THEME_KEY, 'system');
 let selectedSeconds = Number(read(DURATION_KEY, 5));
 if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
 let selectedMode = read(MODE_KEY, 'video');
-let session = {user: null, credits: 0, packs: []};
+let session = {user: null, credits: 0, unlimited: false, packs: []};
 if (selectedMode !== 'transform') selectedMode = 'video';
 try { chatId = sessionStorage.getItem('video-studio-active-chat'); } catch {}
 
@@ -933,7 +933,8 @@ $('mic').onclick = event => {
 function setDurationChip() { setDuration(selectedSeconds); }
 
 
-function creditsLabel(count) {
+function creditsLabel(count, unlimited) {
+  if (unlimited) return 'безлимит';
   const value = Number(count) || 0;
   const abs = Math.abs(value) % 100;
   const last = abs % 10;
@@ -948,7 +949,7 @@ function renderAccount() {
   $('login-button').hidden = Boolean(user);
   $('account-user').hidden = !user;
   if (user) {
-    $('credits').textContent = creditsLabel(session.credits);
+    $('credits').textContent = creditsLabel(session.credits, session.unlimited);
     const avatar = $('account-avatar');
     avatar.src = user.picture || 'assets/icon-192.png';
     avatar.alt = user.name || user.email || 'Аккаунт';
@@ -958,12 +959,12 @@ function renderAccount() {
   const logoutButton = $('logout-button');
   const settingsLogin = $('settings-login');
   if (user) {
-    status.textContent = (user.name || user.email || 'Аккаунт') + ' · ' + creditsLabel(session.credits) + '. 1 кредит = 5 секунд видео.';
+    status.textContent = (user.name || user.email || 'Аккаунт') + ' · ' + creditsLabel(session.credits, session.unlimited) + (session.unlimited ? '. Генерация без списания кредитов.' : '. 1 кредит = 5 секунд видео.');
     settingsLogin.hidden = true;
     logoutButton.hidden = false;
-    packs.hidden = false;
+    packs.hidden = Boolean(session.unlimited);
     packs.replaceChildren();
-    for (const pack of session.packs || []) {
+    if (!session.unlimited) for (const pack of session.packs || []) {
       const label = pack.name + ' — ' + (pack.amount / 100).toFixed(2) + ' ' + String(pack.currency || 'usd').toUpperCase();
       const button = node('button', 'plain', label);
       button.type = 'button';
@@ -987,16 +988,16 @@ function renderAccount() {
 async function refreshSession() {
   try {
     const data = await getMe();
-    session = {user: data.user || null, credits: data.credits || 0, packs: data.packs || []};
+    session = {user: data.user || null, credits: data.credits || 0, unlimited: Boolean(data.unlimited || (data.user && data.user.unlimited)), packs: data.packs || []};
   } catch {
-    session = {user: null, credits: 0, packs: []};
+    session = {user: null, credits: 0, unlimited: false, packs: []};
   }
   renderAccount();
 }
 $('logout-button').onclick = async () => {
   try {
     await logout();
-    session = {user: null, credits: 0, packs: session.packs || []};
+    session = {user: null, credits: 0, unlimited: false, packs: session.packs || []};
     renderAccount();
     await refreshVideos();
     announce('Ты вышел из аккаунта.');

@@ -80,6 +80,18 @@ def credit_cost(seconds: int) -> int:
     return max(1, math.ceil(max(5, int(seconds or 5)) / 5))
 
 
+def parse_free_emails(raw: str | None = None) -> set[str]:
+    text = os.environ.get("FREE_EMAILS", "") if raw is None else raw
+    return {part.strip().lower() for part in str(text).split(",") if part.strip()}
+
+
+def is_free_email(email: str | None, emails: set[str] | None = None) -> bool:
+    if not email:
+        return False
+    allowed = parse_free_emails() if emails is None else emails
+    return email.strip().lower() in allowed
+
+
 def require_config() -> None:
     missing = [name for name, value in {
         "DATABASE_URL": DATABASE_URL,
@@ -157,6 +169,7 @@ def public_user(row: dict[str, Any]) -> dict[str, Any]:
         "name": row["name"],
         "picture": row["picture"],
         "credits": row["credits"],
+        "unlimited": is_free_email(row.get("email")),
         "packs": [
             {
                 "id": key,
@@ -316,11 +329,14 @@ def auth_logout() -> Response:
 def api_me(request: Request) -> dict[str, Any]:
     uid = current_user_id(request)
     if not uid:
-        return {"user": None, "credits": 0, "packs": public_user({"id": 0, "email": None, "name": None, "picture": None, "credits": 0})["packs"]}
+        packs = public_user({"id": 0, "email": None, "name": None, "picture": None, "credits": 0})["packs"]
+        return {"user": None, "credits": 0, "unlimited": False, "packs": packs}
     row = fetch_user(uid)
     if not row:
-        return {"user": None, "credits": 0, "packs": public_user({"id": 0, "email": None, "name": None, "picture": None, "credits": 0})["packs"]}
-    return {"user": public_user(row), "credits": row["credits"], "packs": public_user(row)["packs"]}
+        packs = public_user({"id": 0, "email": None, "name": None, "picture": None, "credits": 0})["packs"]
+        return {"user": None, "credits": 0, "unlimited": False, "packs": packs}
+    pub = public_user(row)
+    return {"user": pub, "credits": row["credits"], "unlimited": pub["unlimited"], "packs": pub["packs"]}
 
 
 @app.post("/api/generate")
@@ -331,24 +347,28 @@ async def api_generate(request: Request) -> Any:
     cost = credit_cost(seconds)
     with connect() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT credits FROM users WHERE id = %s FOR UPDATE", (uid,))
+            cur.execute("SELECT credits, email FROM users WHERE id = %s FOR UPDATE", (uid,))
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=401, detail="Войди через Google, чтобы продолжить.")
-            credits = row[0]
-            if credits < cost:
-                raise HTTPException(
-                    status_code=402,
-                    detail=f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
+            credits, email = row
+            unlimited = is_free_email(email)
+            if not unlimited:
+                if credits < cost:
+                    raise HTTPException(
+                        status_code=402,
+                        detail=f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
+                    )
+                cur.execute(
+                    "UPDATE users SET credits = credits - %s WHERE id = %s",
+                    (cost, uid),
                 )
-            cur.execute(
-                "UPDATE users SET credits = credits - %s WHERE id = %s",
-                (cost, uid),
-            )
-            cur.execute(
-                "INSERT INTO credit_ledger (user_id, delta, reason) VALUES (%s, %s, %s)",
-                (uid, -cost, "generate"),
-            )
+                cur.execute(
+                    "INSERT INTO credit_ledger (user_id, delta, reason) VALUES (%s, %s, %s)",
+                    (uid, -cost, "generate"),
+                )
+            else:
+                cost = 0
     payload = {
         "prompt": body.get("prompt"),
         "seconds": seconds,
@@ -363,10 +383,12 @@ async def api_generate(request: Request) -> Any:
     try:
         res = await pod_request("POST", "/generate", json=payload)
     except httpx.HTTPError:
-        _refund(uid, cost, "generate_refund")
+        if cost:
+            _refund(uid, cost, "generate_refund")
         raise HTTPException(status_code=502, detail="Не удалось связаться с генератором.")
     if res.status_code >= 400:
-        _refund(uid, cost, "generate_refund")
+        if cost:
+            _refund(uid, cost, "generate_refund")
         try:
             data = res.json()
             message = data.get("message") or data.get("error") or "Ошибка генерации."
@@ -376,7 +398,8 @@ async def api_generate(request: Request) -> Any:
     data = res.json()
     job_id = data.get("id")
     if not job_id:
-        _refund(uid, cost, "generate_refund")
+        if cost:
+            _refund(uid, cost, "generate_refund")
         raise HTTPException(status_code=502, detail="Сервер не вернул идентификатор.")
     with connect() as conn:
         with conn.cursor() as cur:
@@ -386,7 +409,8 @@ async def api_generate(request: Request) -> Any:
                    ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id, prompt = EXCLUDED.prompt""",
                 (job_id, uid, body.get("prompt"), seconds, body.get("mode") or "video", "queued", "Принято"),
             )
-    return {"id": job_id, "credits": fetch_user(uid)["credits"]}
+    user = fetch_user(uid)
+    return {"id": job_id, "credits": user["credits"], "unlimited": is_free_email(user.get("email"))}
 
 
 def _refund(uid: int, amount: int, reason: str) -> None:
