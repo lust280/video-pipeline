@@ -536,9 +536,9 @@ function openMedia(video, image = false, partial = false) {
   content.replaceChildren(item);
   const download = $('viewer-download');
   const note = $('viewer-note');
-  if (!image && video.downloadUrl && !partial) {
+  if (!image && (video.downloadUrl || video.url) && !partial) {
     download.hidden = false;
-    download.href = video.downloadUrl;
+    download.href = video.downloadUrl || video.url;
     download.download = 'video-studio.mp4';
   } else {
     download.hidden = true;
@@ -570,18 +570,21 @@ function finalTile(video) {
   tile.dataset.state = 'ready';
   tile.setAttribute('aria-label', 'Смотреть готовое видео');
   const thumb = node('img');
-  thumb.src = video.poster || video.imageUrl || '';
+  if (video.poster || video.imageUrl) thumb.src = video.poster || video.imageUrl;
   thumb.alt = '';
   const play = node('span', 'tile-play');
   play.append(icon('play'));
-  tile.append(thumb, play);
+  if (thumb.hasAttribute('src')) tile.append(thumb);
+  tile.append(play);
   tile.onclick = () => openMedia(video, false);
   return tile;
 }
 function poster(video, image = false) {
   const preview = node('div', 'media');
   const thumb = node('img');
-  thumb.src = image ? video.imageUrl : (video.poster || video.imageUrl || '');
+  const source = image ? video.imageUrl : (video.poster || video.imageUrl);
+  if (source) thumb.src = source;
+  else preview.classList.add('media-no-preview');
   thumb.alt = image ? 'Первый кадр' : 'Превью ролика';
   thumb.loading = 'lazy';
   const play = button('', () => openMedia(video, image), 'play');
@@ -591,12 +594,14 @@ function poster(video, image = false) {
     circle.append(icon('play'));
     play.append(circle);
   }
-  preview.append(thumb, play);
+  if (thumb.hasAttribute('src')) preview.append(thumb);
+  preview.append(play);
   return preview;
 }
 function download(video) {
   const link = node('a', '', 'Скачать');
-  link.href = video.downloadUrl;
+  if (video.downloadUrl || video.url) link.href = video.downloadUrl || video.url;
+  else link.hidden = true;
   link.download = 'video-studio.mp4';
   return link;
 }
@@ -1186,9 +1191,11 @@ function renderThread() {
       ready.textContent = 'Видео готово';
       if (item.mode === 'enhance' || video.mode === 'enhance') ready.append(node('span', 'enhance-badge', 'Улучшено'));
       answer.append(ready, finalTile(video), actions);
-      const still = node('details');
-      still.append(node('summary','','Первый кадр'), poster(video, true));
-      answer.append(still);
+      if (video.imageUrl) {
+        const still = node('details');
+        still.append(node('summary','','Первый кадр'), poster(video, true));
+        answer.append(still);
+      }
     } else if (status?.error) {
       answer.append(node('p','',status.error));
       const retry = button('Повторить', () => {
@@ -1917,10 +1924,14 @@ function renderAccount() {
       button.type = 'button';
       button.disabled = !pack.available;
       button.onclick = async () => {
+        button.disabled = true;
         try {
           const url = await startCheckout(pack.id);
           location.href = url;
-        } catch (error) { announce(error.message); }
+        } catch (error) {
+          $('account-status').textContent = error.message;
+          button.disabled = false;
+        }
       };
       packs.append(button);
     }
@@ -2014,7 +2025,7 @@ async function initialize() {
       }
     } catch { /* The browser may have cleared checkout state. */ }
   }
-  if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
+  if (new URLSearchParams(location.search).get('credits') === 'success') announce('Вернулись из Stripe. Баланс обновится после подтверждения платежа.');
   if (new URLSearchParams(location.search).get('credits') === 'cancel') announce('Оплата отменена.');
   try {
     const allVideos = await refreshVideos();

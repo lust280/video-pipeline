@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import os
 import secrets
@@ -327,7 +328,7 @@ def public_user(row: dict[str, Any]) -> dict[str, Any]:
                 "credits": pack["credits"],
                 "amount": pack["amount"],
                 "currency": pack["currency"],
-                "available": bool(os.environ.get(pack["env"]) and STRIPE_SECRET_KEY),
+                "available": bool(os.environ.get(pack["env"]) and STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET),
             }
             for key, pack in CREDIT_PACKS.items()
         ],
@@ -1780,16 +1781,30 @@ async def api_checkout(request: Request) -> dict[str, str]:
     if not pack:
         raise HTTPException(status_code=400, detail="Неизвестный пакет кредитов.")
     price_id = os.environ.get(pack["env"], "")
-    if not STRIPE_SECRET_KEY or not price_id:
+    if not STRIPE_SECRET_KEY or not STRIPE_WEBHOOK_SECRET or not price_id:
         raise HTTPException(
             status_code=503,
-            detail="Оплата ещё не настроена: нужен ключ Stripe и цены пакетов.",
+            detail="Оплата временно недоступна. Настройки Stripe ещё не подключены.",
         )
     import stripe
-    stripe.api_key = STRIPE_SECRET_KEY
     user = fetch_user(uid)
+    if not user:
+        raise HTTPException(status_code=401, detail="Войди через Google, чтобы продолжить.")
+    log = logging.getLogger("uvicorn.error")
     try:
-        session = stripe.checkout.Session.create(
+        price = await asyncio.to_thread(stripe.Price.retrieve, price_id, api_key=STRIPE_SECRET_KEY)
+    except stripe.StripeError as exc:
+        log.warning("Stripe price lookup failed: pack=%s type=%s status=%s", pack_id, type(exc).__name__, exc.http_status)
+        raise HTTPException(status_code=502, detail="Stripe не смог подтвердить цену пакета. Оплата не открыта.") from exc
+    if (not price.get("active") or price.get("type") != "one_time"
+            or price.get("unit_amount") != pack["amount"] or price.get("currency") != pack["currency"]
+            or not stripe_livemode_allowed(price.get("livemode"), STRIPE_SECRET_KEY)):
+        log.warning("Stripe price configuration does not match Studio pack=%s", pack_id)
+        raise HTTPException(status_code=503, detail="Цена пакета в Stripe требует проверки. Оплата не открыта.")
+    try:
+        session = await asyncio.to_thread(
+            stripe.checkout.Session.create,
+            api_key=STRIPE_SECRET_KEY,
             mode="payment",
             success_url=PUBLIC_BASE_URL + "/?credits=success",
             cancel_url=PUBLIC_BASE_URL + "/?credits=cancel",
@@ -1798,8 +1813,9 @@ async def api_checkout(request: Request) -> dict[str, str]:
             metadata={"user_id": str(uid), "pack": pack_id, "credits": str(pack["credits"])},
             client_reference_id=str(uid),
         )
-    except Exception:
-        raise HTTPException(status_code=502, detail="Не удалось создать оплату Stripe.")
+    except stripe.StripeError as exc:
+        log.warning("Stripe checkout failed: pack=%s type=%s status=%s", pack_id, type(exc).__name__, exc.http_status)
+        raise HTTPException(status_code=502, detail="Stripe не смог открыть оплату. Попробуй позже.") from exc
     if not session.url:
         raise HTTPException(status_code=502, detail="Stripe не вернул ссылку на оплату.")
     return {"url": session.url}

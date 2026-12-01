@@ -159,6 +159,7 @@ button.profile { margin: 0; padding: 4px 0; border: 0; background: transparent; 
 @keyframes bounce { to { transform: translateY(-4px) rotate(6deg); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
+.media-no-preview { aspect-ratio: 16 / 9; }
 .media { position: relative; overflow: hidden; border-radius: 16px; min-width: 0; max-width: 100%; background: #18181a; }
 .media img, .media video { display: block; width: 100%; max-width: 100%; height: auto; aspect-ratio: 4/3; object-fit: cover; }
 .media .play { position: absolute; inset: 0; width: 100%; display: grid; place-items: center; color: #fff; }

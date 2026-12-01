@@ -254,3 +254,31 @@ def test_generate_guards_and_stripe_ignores_unpaid(monkeypatch):
     inserted = [args for query, args in queries if "INSERT INTO credit_ledger" in query]
     assert inserted == [(7, 20, "stripe:start", "cs_test_paid12345678")]
     assert any("UPDATE users SET credits" in query for query, _args in queries)
+
+
+def test_checkout_blocks_unconfigured_or_mismatched_prices(monkeypatch):
+    import main
+    import stripe
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(main, "require_user", lambda request: 17)
+    monkeypatch.setattr(main, "fetch_user", lambda uid: {"email": "customer@example.net"})
+    monkeypatch.setattr(main, "STRIPE_SECRET_KEY", "sk_test_example")
+    monkeypatch.setattr(main, "STRIPE_WEBHOOK_SECRET", "")
+    monkeypatch.setenv("STRIPE_PRICE_START", "price_example")
+    created = []
+    price = {"active": True, "type": "one_time", "unit_amount": 1, "currency": "usd", "livemode": False}
+    monkeypatch.setattr(stripe.Price, "retrieve", lambda *args, **kwargs: price)
+    def create(**kwargs):
+        created.append(kwargs)
+        return SimpleNamespace(url="https://checkout.stripe.com/example")
+    monkeypatch.setattr(stripe.checkout.Session, "create", create)
+    client = TestClient(main.app)
+    assert client.post("/api/credits/checkout", json={"pack": "start"}).status_code == 503
+    monkeypatch.setattr(main, "STRIPE_WEBHOOK_SECRET", "configured")
+    assert client.post("/api/credits/checkout", json={"pack": "start"}).status_code == 503
+    assert created == []
+    price["unit_amount"] = main.CREDIT_PACKS["start"]["amount"]
+    assert client.post("/api/credits/checkout", json={"pack": "start"}).json()["url"].endswith("/example")
+    assert created[0]["client_reference_id"] == "17"
