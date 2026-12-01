@@ -643,10 +643,48 @@ def api_me(request: Request) -> dict[str, Any]:
     return {"user": pub, "credits": row["credits"], "unlimited": pub["unlimited"], "packs": pub["packs"]}
 
 
+# One job per user action. The browser sends the same client_request_id for every resend of a
+# click (double tap, network retry), so we charge and start the job once and hand the same
+# answer back to the duplicates. Single-process cache, entries expire after 15 minutes.
+_GENERATE_REQUESTS: dict[tuple[int, str], tuple[float, "asyncio.Future[Any]"]] = {}
+_GENERATE_TTL_S = 15 * 60
+
+
+def _client_request_id(body: dict[str, Any]) -> str | None:
+    value = body.get("client_request_id")
+    if isinstance(value, str) and 8 <= len(value) <= 100:
+        return value
+    return None
+
+
 @app.post("/api/generate")
 async def api_generate(request: Request) -> Any:
     uid = require_user(request)
     body = await request.json()
+    request_id = _client_request_id(body)
+    if not request_id:
+        return await _generate_impl(uid, body)
+    now = asyncio.get_running_loop().time()
+    for key, (stamp, _) in list(_GENERATE_REQUESTS.items()):
+        if now - stamp > _GENERATE_TTL_S:
+            _GENERATE_REQUESTS.pop(key, None)
+    key = (uid, request_id)
+    existing = _GENERATE_REQUESTS.get(key)
+    if existing:
+        return await asyncio.shield(existing[1])
+    task = asyncio.ensure_future(_generate_impl(uid, body))
+    _GENERATE_REQUESTS[key] = (now, task)
+    try:
+        result = await asyncio.shield(task)
+    except BaseException:
+        _GENERATE_REQUESTS.pop(key, None)
+        raise
+    if isinstance(result, JSONResponse) and result.status_code >= 400:
+        _GENERATE_REQUESTS.pop(key, None)
+    return result
+
+
+async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     seconds = max(5, int(body.get("seconds") or 5))
     cost = credit_cost(seconds)
     with connect(transactional=True) as conn:
@@ -690,6 +728,9 @@ async def api_generate(request: Request) -> Any:
         "seconds": seconds,
         "image": body.get("image"),
     }
+    request_id = _client_request_id(body)
+    if request_id:
+        payload["client_request_id"] = request_id  # pods with idempotent /generate reuse the job
     mode = body.get("mode") if body.get("mode") in {"video", "transform"} else "video"
     if mode != "video":
         payload["mode"] = mode
@@ -765,8 +806,46 @@ async def api_status(request: Request, job_id: str) -> Any:
             _save_pod_video(uid, job_id, video_res.json() or {})
     if isinstance(data, dict) and data.get("partUrls"):
         data = dict(data)
-        data["partUrls"] = [f"/api/media/{job_id}/video" for _ in data["partUrls"]]
+        data["partUrls"] = [f"/api/media/{job_id}/part/{index + 1}" for index, _ in enumerate(data["partUrls"])]
     return data
+
+
+@app.post("/api/cancel/{job_id}")
+async def api_cancel(request: Request, job_id: str) -> Any:
+    """Stop a running job. Needs the pod's POST /cancel/{id}; older pods answer 501 so the UI can say so."""
+    uid = require_user(request)
+    if not _owns(uid, job_id):
+        raise HTTPException(status_code=404, detail="Задача не найдена.")
+    try:
+        res = await pod_request("POST", "/cancel/" + job_id)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Не удалось связаться с генератором.")
+    detail = ""
+    try:
+        payload = res.json()
+        detail = payload.get("detail") if isinstance(payload, dict) else ""
+    except Exception:
+        payload = None
+    if res.status_code == 405 or (res.status_code == 404 and detail == "Not Found"):
+        return JSONResponse(status_code=501, content={"supported": False, "message": "Остановка пока недоступна на сервере."})
+    if res.status_code == 409:
+        return JSONResponse(status_code=409, content={"message": "Ролик уже готов."})
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="Задача не найдена.")
+    if res.status_code >= 400:
+        raise HTTPException(status_code=res.status_code, detail="Не удалось остановить.")
+    _update_video_from_status(job_id, {"state": "canceled", "message": "Остановлено"})
+    return {"state": "canceled"}
+
+
+@app.get("/api/media/{job_id}/part/{number}")
+async def api_media_part(request: Request, job_id: str, number: int) -> StreamingResponse:
+    """A finished scene of a running job, so the chat can preview it before the full video exists."""
+    uid = require_user(request)
+    if number < 1 or number > 100 or not _owns(uid, job_id):
+        raise HTTPException(status_code=404, detail="Файл не найден.")
+    source = f"{POD_API_BASE}/media/{job_id}/part-{number}.mp4"
+    return await _proxy_stream(request, source, "video/mp4", "inline", f"{job_id}-part-{number}.mp4")
 
 
 @app.get("/api/video/{job_id}")
@@ -850,6 +929,10 @@ async def api_media(request: Request, job_id: str, kind: str) -> StreamingRespon
         source = POD_API_BASE + source if source.startswith("/media/") else PUBLIC_BASE_URL + source
         if source.startswith(PUBLIC_BASE_URL):
             source = POD_API_BASE + fallback
+    return await _proxy_stream(request, source, content_type, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
+
+
+async def _proxy_stream(request: Request, source: str, content_type: str, disposition: str, filename: str) -> StreamingResponse:
     headers = {}
     range_header = request.headers.get("range")
     if range_header:
@@ -868,7 +951,7 @@ async def api_media(request: Request, job_id: str, kind: str) -> StreamingRespon
     out_headers = {
         "Content-Type": res.headers.get("content-type", content_type),
         "Content-Disposition": res.headers.get("content-disposition")
-        or f'{disposition}; filename="{job_id}.{"mp4" if "mp4" in content_type else kind}"',
+        or f'{disposition}; filename="{filename}"',
     }
     if res.headers.get("content-length"):
         out_headers["Content-Length"] = res.headers["content-length"]

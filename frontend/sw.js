@@ -1,4 +1,4 @@
-const CACHE = 'video-studio-v32';
+const CACHE = 'video-studio-v33';
 const FILES = ['./', './index.html', './style.css', './app.js', './api.js', './manifest.webmanifest', './manifest.json',
   './assets/mascot.svg', './assets/icon-192.png', './assets/icon-512.png',
   './assets/bakery.jpg', './assets/interior.jpg', './assets/demo.mp4'];
@@ -31,6 +31,23 @@ self.addEventListener('fetch', event => {
   // Network-only for the video API and its media — never cache jobs or mp4s.
   if (isApiOrMedia(url)) return;
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  // App shell (HTML/CSS/JS): network first so a deploy reaches phones immediately;
+  // the cache is only the offline fallback. Cache-first here kept serving stale layouts.
+  if (request.mode === 'navigate' || /\.(?:html|css|js)$/.test(url.pathname)) {
+    event.respondWith((async () => {
+      try {
+        const fresh = await fetch(request, {cache: 'no-cache'});
+        if (fresh.ok) {
+          const copy = fresh.clone();
+          caches.open(CACHE).then(cache => cache.put(request, copy)).catch(() => {});
+        }
+        return fresh;
+      } catch {
+        return (await caches.match(request, {ignoreSearch: request.mode === 'navigate'})) || Response.error();
+      }
+    })());
+    return;
+  }
   event.respondWith((async () => {
     const saved = await caches.match(request, {ignoreSearch:request.mode === 'navigate'});
     const range = request.headers.get('range');

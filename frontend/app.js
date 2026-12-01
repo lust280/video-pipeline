@@ -1,4 +1,4 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset} from './api.js';
+import {generate, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -31,6 +31,32 @@ const GEN_STEPS_TRANSFORM = [
   {states: ['finishing'], label: 'Финальная обработка'},
 ];
 const desktop = matchMedia('(min-width: 900px)');
+
+// App shell: the document never scrolls, only #feed does. Keep the shell exactly as tall as
+// the *visual* viewport so the iOS keyboard / URL bar can't push the header off screen.
+function scrollFeedToBottom() {
+  const feed = document.getElementById('feed');
+  if (feed) feed.scrollTop = feed.scrollHeight;
+}
+function syncViewport() {
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  const height = vv ? vv.height : window.innerHeight;
+  root.style.setProperty('--app-h', Math.round(height) + 'px');
+  const shell = document.getElementById('shell');
+  const offset = vv ? Math.round(vv.offsetTop) : 0;
+  if (shell) shell.style.transform = offset > 0 ? 'translateY(' + offset + 'px)' : '';
+  if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+}
+syncViewport();
+window.addEventListener('resize', syncViewport);
+window.addEventListener('scroll', syncViewport, {passive: true});
+window.addEventListener('orientationchange', syncViewport);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewport);
+  window.visualViewport.addEventListener('scroll', syncViewport);
+}
+document.addEventListener('focusin', () => setTimeout(syncViewport, 50));
 const color = matchMedia('(prefers-color-scheme: dark)');
 const activeJobs = new Map();
 let videos = new Map();
@@ -329,13 +355,12 @@ function showChat(id) {
   if (!desktop.matches) setMenu(false);
   renderThread();
   renderChats();
-  const scrollArea = desktop.matches ? document.scrollingElement : $('feed');
-  scrollArea.scrollTop = scrollArea.scrollHeight;
+  scrollFeedToBottom();
 }
 $('new-chat').onclick = () => {
   showChat(null);
   setAttachment(null);
-  $('prompt').focus();
+  $('prompt').focus({preventScroll: true});
 };
 const mascotGreeting = $('mascot-greeting');
 let mascotGreetingTimer;
@@ -362,7 +387,7 @@ $('examples').onclick = event => {
   if (event.target.tagName !== 'BUTTON') return;
   $('prompt').value = event.target.textContent;
   saveDraft();
-  $('prompt').focus();
+  $('prompt').focus({preventScroll: true});
 };
 
 function renderChats() {
@@ -424,6 +449,21 @@ $('viewer').onclose = () => {
   $('viewer-note').hidden = true;
 };
 
+// The finished video as one compact tile; opens the same viewer as the scene tiles.
+function finalTile(video) {
+  const tile = node('button', 'scene-tile final');
+  tile.type = 'button';
+  tile.dataset.state = 'ready';
+  tile.setAttribute('aria-label', 'Смотреть готовое видео');
+  const thumb = node('img');
+  thumb.src = video.poster || video.imageUrl || '';
+  thumb.alt = '';
+  const play = node('span', 'tile-play');
+  play.append(icon('play'));
+  tile.append(thumb, play);
+  tile.onclick = () => openMedia(video, false);
+  return tile;
+}
 function poster(video, image = false) {
   const preview = node('div', 'media');
   const thumb = node('img');
@@ -609,23 +649,113 @@ function fillGeneration(wrap, status) {
   } else if (partLine) {
     partLine.remove();
   }
-  let list = wrap.querySelector('.gen-parts');
+  renderSceneTiles(wrap, status, urls);
+  const stale = wrap.querySelector('.gen-stale') || wrap.appendChild(node('p', 'gen-stale'));
+  stale.setAttribute('role', 'alert');
+  stale.hidden = !status?.stale;
+  stale.textContent = status?.stale
+    ? 'Генератор не отвечает больше 10 минут. Продолжаю проверять — можно остановить и запустить заново.'
+    : '';
+  const stop = wrap.querySelector('.gen-stop');
+  if (stop && !stop.dataset.busy) stop.hidden = state === 'done';
+}
+
+// Compact 9:16 tiles, one per scene, inside the chat message (never full screen).
+// Generating -> blinking dots + thin progress bar; ready -> first frame of the part; tap -> viewer.
+function renderSceneTiles(wrap, status, urls) {
+  const state = status?.state || 'queued';
+  const parts = Number(status?.parts) || 0;
+  const total = state === 'connecting' ? 0 : Math.max(parts, urls.length, Number(status?.part) || 0, 1);
+  let grid = wrap.querySelector('.scene-tiles');
+  if (!total) { grid?.remove(); wrap.querySelector('.gen-wait')?.remove(); return; }
+  if (!grid) {
+    grid = node('div', 'scene-tiles');
+    grid.setAttribute('role', 'list');
+    wrap.querySelector('.gen-eta').after(grid);
+  }
+  const finishing = state === 'finishing' || state === 'assembling';
+  const active = finishing ? -1 : urls.length;
+  const pct = Number.isFinite(status?.progress) ? Math.max(0, Math.min(1, status.progress)) : null;
+  while (grid.children.length > total) grid.lastElementChild.remove();
+  while (grid.children.length < total) {
+    const index = grid.children.length;
+    const tile = node('button', 'scene-tile');
+    tile.type = 'button';
+    tile.setAttribute('role', 'listitem');
+    const dots = node('span', 'tile-dots');
+    dots.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 9; i++) dots.append(node('i'));
+    const num = node('span', 'tile-num', String(index + 1));
+    const play = node('span', 'tile-play');
+    play.append(icon('play'));
+    const bar = node('span', 'tile-bar');
+    bar.append(node('i'));
+    tile.append(dots, num, play, bar);
+    tile.onclick = () => {
+      if (tile.dataset.state !== 'ready') return;
+      openMedia({url: tile.dataset.url, downloadUrl: tile.dataset.url}, false, !tile.dataset.final);
+    };
+    grid.append(tile);
+  }
+  [...grid.children].forEach((tile, index) => {
+    const url = urls[index];
+    const next = url ? 'ready' : index === active ? 'active' : 'pending';
+    tile.dataset.state = next;
+    tile.disabled = next !== 'ready';
+    tile.setAttribute('aria-label', next === 'ready' ? 'Смотреть сцену ' + (index + 1)
+      : next === 'active' ? 'Сцена ' + (index + 1) + ' снимается' : 'Сцена ' + (index + 1) + ' ждёт очереди');
+    if (url && tile.dataset.url !== url) {
+      tile.dataset.url = url;
+      tile.querySelector('video')?.remove();
+      const thumb = node('video');
+      thumb.muted = true;
+      thumb.playsInline = true;
+      thumb.preload = 'metadata';
+      thumb.setAttribute('aria-hidden', 'true');
+      thumb.src = url + (url.includes('#') ? '' : '#t=0.1');
+      tile.prepend(thumb);
+    }
+    const bar = tile.querySelector('.tile-bar > i');
+    if (next === 'active') {
+      const frac = pct === null ? null : Math.max(0.04, Math.min(1, pct * total - urls.length));
+      bar.style.width = frac === null ? '100%' : Math.round(frac * 100) + '%';
+      tile.classList.toggle('indeterminate', frac === null);
+    } else {
+      bar.style.width = next === 'ready' ? '100%' : '0%';
+      tile.classList.remove('indeterminate');
+    }
+  });
+  let wait = wrap.querySelector('.gen-wait');
   if (urls.length) {
-    if (!list) list = wrap.appendChild(node('div', 'gen-parts'));
-    list.replaceChildren();
-    urls.forEach((url, index) => {
-      const part = button('Часть ' + (index + 1), () => {
-        openMedia({url, downloadUrl: url}, false, true);
-      }, 'gen-part');
-      part.setAttribute('aria-label', 'Смотреть часть ' + (index + 1));
-      list.append(part);
-    });
-    let wait = wrap.querySelector('.gen-wait');
-    if (!wait) wait = wrap.appendChild(node('p', 'gen-wait', 'Видео ещё не готово, подожди'));
-    wait.textContent = 'Видео ещё не готово, подожди';
-  } else if (list) {
-    list.remove();
-    wrap.querySelector('.gen-wait')?.remove();
+    if (!wait) wait = wrap.appendChild(node('p', 'gen-wait'));
+    wait.textContent = 'Нажми на готовую сцену, чтобы посмотреть. Весь ролик ещё не готов.';
+  } else wait?.remove();
+}
+async function stopJob(id, stop) {
+  if (stop.dataset.busy) return;
+  stop.dataset.busy = '1';
+  stop.disabled = true;
+  stop.textContent = 'Останавливаю…';
+  const restore = () => { delete stop.dataset.busy; stop.disabled = false; stop.textContent = 'Остановить'; };
+  try {
+    const result = await cancelJob(id);
+    if (result.unsupported) {
+      restore();
+      announce('Остановка пока недоступна на сервере. Генерация продолжается.');
+      return;
+    }
+    if (result.conflict) {
+      restore();
+      stop.hidden = true;
+      announce('Ролик уже готов, остановить нельзя.');
+      return;
+    }
+    announce();
+    activeJobs.set(id, {error: 'Генерация остановлена.', canceled: true});
+    renderThread();
+  } catch (error) {
+    restore();
+    announce(error.message || 'Не удалось остановить.');
   }
 }
 function generationCard(status, id) {
@@ -638,7 +768,9 @@ function generationCard(status, id) {
   mascot.alt = '';
   const label = node('p', 'gen-status-text');
   label.setAttribute('role', 'status');
-  header.append(mascot, label);
+  const stop = button('Остановить', () => stopJob(id, stop), 'gen-stop');
+  stop.setAttribute('aria-label', 'Остановить генерацию');
+  header.append(mascot, label, stop);
   wrap.append(header);
   fillGeneration(wrap, status);
   return wrap;
@@ -918,15 +1050,19 @@ function renderThread() {
       const actions = node('div','video-actions');
       actions.append(download(video), button('Новая версия', () => {
         selectSource(item);
-        $('prompt').focus();
+        $('prompt').focus({preventScroll: true});
       }));
-      answer.append(node('p','','Видео готово'), poster(video), actions);
+      answer.append(node('p','','Видео готово'), finalTile(video), actions);
       const still = node('details');
       still.append(node('summary','','Первый кадр'), poster(video, true));
       answer.append(still);
     } else if (status?.error) {
       answer.append(node('p','',status.error));
-      const retry = button('Повторить', () => retryItem(item).catch(showGenerationError), 'gen-retry');
+      const retry = button('Повторить', () => {
+        if (retry.disabled) return;
+        retry.disabled = true;
+        retryItem(item).catch(error => { retry.disabled = false; showGenerationError(error); });
+      }, 'gen-retry');
       retry.type = 'button';
       answer.append(retry);
     } else {
@@ -939,10 +1075,13 @@ function renderThread() {
 function statusFingerprint(status) {
   return [
     status.state, status.message, status.progress, status.eta_s,
-    status.part, status.parts, (status.partUrls || []).join('|'),
+    status.part, status.parts, (status.partUrls || []).join('|'), status.updated_at,
   ].join('\0');
 }
-const STALL_GRACE_MS = 5 * 60 * 1000;
+// Only a heartbeat that has not moved for this long counts as a problem worth showing.
+const STALL_LIMIT_MS = 10 * 60 * 1000;
+// After the pod says 'done', keep asking for the file this many times (about 3 min) before giving up.
+const DONE_FETCH_LIMIT = 45;
 
 function isUnknownJobError(error) {
   const status = error && error.status;
@@ -966,13 +1105,16 @@ async function track(id) {
   if (activeJobs.has(id) && activeJobs.get(id)._tracking) return;
   const item = chats.flatMap(chat => chat.items).find(row => row.id === id);
   const started = Date.now();
-  let lastChange = started;
+  let lastBeat = started;
+  let lastStamp = null;
   let last = '';
   let doneMisses = 0;
   let status = {state: 'connecting', mode: item?.mode, _tracking: true};
   activeJobs.set(id, status);
   renderThread();
+  const live = () => Boolean(activeJobs.get(id)?._tracking);
   function update(patch) {
+    if (!live()) return;
     if (Object.entries(patch).every(([key, value]) => status[key] === value)) return;
     status = {...status, ...patch, _tracking: true};
     activeJobs.set(id, status);
@@ -980,13 +1122,13 @@ async function track(id) {
     if (card) fillGeneration(card, status);
   }
   try {
-    while (activeJobs.has(id)) {
+    while (live()) {
       try {
         const age = Date.now() - started;
         const next = await getStatus(id, {retries: age < 20000 ? 3 : 1, retryOn404: age < 15000});
-        if (!activeJobs.has(id)) return;
+        if (!live()) return;
         if (next.state === 'error' || next.state === 'failed' || next.state === 'cancelled' || next.state === 'canceled') {
-          throw Object.assign(new Error(next.message || 'Генерация завершилась без видео.'), {terminal: true});
+          throw Object.assign(new Error(next.state.startsWith('cancel') ? 'Генерация остановлена.' : (next.message || 'Генерация завершилась без видео.')), {terminal: true});
         }
         if (next.state === 'done') {
           update({connectionMessage: 'Загружаю готовое видео…'});
@@ -996,17 +1138,17 @@ async function track(id) {
           } catch (error) {
             if (error.status === 401 || isUnknownJobError(error)) throw error;
             doneMisses += 1;
-            if (doneMisses >= 5) {
+            if (doneMisses >= DONE_FETCH_LIMIT) {
               throw Object.assign(new Error(error.message || 'Готовое видео пока недоступно.'), {terminal: true});
             }
             update({connectionMessage: 'Связь с генератором прервалась. Проверяю снова…'});
             await new Promise(resolve => setTimeout(resolve, 4000));
             continue;
           }
-          if (!activeJobs.has(id)) return;
+          if (!live()) return;
           if (!video?.url) {
             doneMisses += 1;
-            if (doneMisses >= 5) throw Object.assign(new Error('Готовое видео пока недоступно.'), {terminal: true});
+            if (doneMisses >= DONE_FETCH_LIMIT) throw Object.assign(new Error('Готовое видео пока недоступно.'), {terminal: true});
             update({connectionMessage: 'Готовое видео ещё не появилось. Проверяю снова…'});
             await new Promise(resolve => setTimeout(resolve, 4000));
             continue;
@@ -1019,16 +1161,17 @@ async function track(id) {
         }
         const mark = statusFingerprint(next);
         const changed = mark !== last;
-        if (changed) {
-          last = mark;
-          lastChange = Date.now();
-        }
-        const slow = Date.now() - lastChange > Math.max(STALL_GRACE_MS, (next.eta_s || 0) * 1000 + STALL_GRACE_MS);
-        const connectionMessage = slow ? 'Статус давно не менялся. Продолжаю проверять.' : '';
-        if (changed) update({...next, mode: next.mode || item?.mode, connectionMessage});
-        else update({connectionMessage});
+        if (changed) last = mark;
+        // Heartbeat: the pod's updated_at when it sends one (compared to itself, so clock skew
+        // between pod and phone doesn't matter); otherwise any change in the status counts.
+        const stamp = next.updated_at == null ? null : String(next.updated_at);
+        if (stamp !== null ? stamp !== lastStamp : changed) lastBeat = Date.now();
+        lastStamp = stamp;
+        const stale = Date.now() - lastBeat > STALL_LIMIT_MS;
+        if (changed) update({...next, mode: next.mode || item?.mode, connectionMessage: '', stale});
+        else update({connectionMessage: '', stale});
       } catch (error) {
-        if (!activeJobs.has(id)) return;
+        if (!live()) return;
         if (error.terminal || error.status === 401 || isUnknownJobError(error)) throw error;
         update({connectionMessage: 'Связь с генератором прервалась. Проверяю снова…'});
         await new Promise(resolve => setTimeout(resolve, 4000));
@@ -1037,6 +1180,7 @@ async function track(id) {
       await new Promise(resolve => setTimeout(resolve, 1200));
     }
   } catch (error) {
+    if (!live()) return;
     activeJobs.set(id, {error: error.message || 'Ошибка генерации.'});
     renderThread();
   }
@@ -1436,7 +1580,7 @@ if (Speech) {
     }
     $('prompt').value = [recBase, finals, interim].filter(Boolean).join(' ').slice(0, 4000);
     saveDraft();
-    $('prompt').focus();
+    $('prompt').focus({preventScroll: true});
   };
 }
 $('mic').onclick = event => {
