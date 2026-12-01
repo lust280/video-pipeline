@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import math
 import os
 import secrets
@@ -378,6 +379,8 @@ async def pod_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
         return await client.request(method, base + path, **kwargs)
 
 
+log = logging.getLogger("studio")
+
 app = FastAPI(title="Video Studio API", docs_url=None, redoc_url=None)
 
 
@@ -387,9 +390,22 @@ def startup() -> None:
     ensure_schema()
     if media_store.storage_enabled():
         asyncio.get_event_loop().create_task(_backfill_archive())
+    if media_store.remote_enabled() and media_store.enabled():
+        asyncio.get_event_loop().create_task(_move_disk_to_storage())
     # A restart (every deploy, because the disk blocks zero-downtime deploys) must not lose
     # track of a generation that is still running on the pod.
     asyncio.get_event_loop().create_task(_track_running_jobs())
+
+
+_remote_usage_cache: tuple[float, dict | None] = (0.0, None)
+
+
+async def _remote_usage_brief() -> dict[str, Any] | None:
+    global _remote_usage_cache
+    now = time.monotonic()
+    if now - _remote_usage_cache[0] > 30:
+        _remote_usage_cache = (now, await media_store.remote_get_json("/usage"))
+    return _remote_usage_cache[1]
 
 
 def _disk_usage_brief() -> dict[str, Any]:
@@ -403,8 +419,14 @@ def _disk_usage_brief() -> dict[str, Any]:
 
 
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled(), **({"usage": _disk_usage_brief()} if media_store.enabled() else {})}, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
+async def health() -> dict[str, Any]:
+    store: dict[str, Any] = {"disk": media_store.enabled(), "r2": media_store.r2_enabled(), "storage": media_store.remote_enabled()}
+    if media_store.enabled():
+        store["usage"] = _disk_usage_brief()
+    if media_store.remote_enabled():
+        remote = await _remote_usage_brief()
+        store["storageUsage"] = remote if remote is not None else {"error": "unreachable"}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": store, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
@@ -428,7 +450,7 @@ def _record_archive(job_id: str, result: dict[str, Any]) -> None:
     try:
         with connect() as conn:
             with conn.cursor() as cur:
-                if result.get("disk"):
+                if result.get("disk") or result.get("remote"):
                     cur.execute(
                         "UPDATE videos SET archived_at = COALESCE(archived_at, NOW()), archived_bytes = %s WHERE id = %s",
                         (int(result.get("bytes") or 0), job_id),
@@ -474,7 +496,7 @@ async def _backfill_archive() -> None:
             with connect() as conn:
                 with conn.cursor() as cur:
                     missing = []
-                    if media_store.enabled():
+                    if media_store.enabled() or media_store.remote_enabled():
                         missing.append("archived_at IS NULL")
                     if media_store.r2_enabled():
                         missing.append("r2_at IS NULL")
@@ -494,6 +516,32 @@ async def _backfill_archive() -> None:
             if result:
                 _record_archive(job_id, result)
         await asyncio.sleep(1800)
+
+
+async def _move_disk_to_storage() -> dict[str, Any]:
+    """Copy every complete job on the old local disk (MEDIA_DIR) to the storage service. Idempotent.
+
+    Runs at startup while both MEDIA_DIR and STORAGE_URL are set; local files are never deleted here.
+    """
+    report: dict[str, Any] = {"copied": [], "failed": []}
+    root = media_store.media_dir()
+    if not root or not root.is_dir() or not media_store.remote_enabled():
+        return report
+    for folder in sorted(root.iterdir()):
+        if not (folder / "manifest.json").is_file():
+            continue
+
+        async def no_pod(path: str) -> str | None:
+            return None  # every file must come from the local copy
+
+        try:
+            result = await media_store.archive_job(folder.name, no_pod)
+        except Exception as exc:
+            result = None
+            log.warning("move %s to storage failed: %s", folder.name, exc)
+        (report["copied"] if result else report["failed"]).append(folder.name)
+    log.warning("disk -> storage service: %s", report)
+    return report
 
 
 TRACK_MAX_AGE_HOURS = 6
@@ -557,10 +605,11 @@ async def _track_running_jobs() -> None:
 
 
 @app.get("/api/owner/storage")
-def api_owner_storage(request: Request) -> dict[str, Any]:
+async def api_owner_storage(request: Request) -> dict[str, Any]:
     """Disk usage and what is stored where. Owner only."""
     require_owner(request)
-    out: dict[str, Any] = {"disk": media_store.usage(), "r2": media_store.r2_enabled()}
+    out: dict[str, Any] = {"disk": media_store.usage(), "r2": media_store.r2_enabled(),
+                           "storage": await media_store.remote_get_json("/jobs") if media_store.remote_enabled() else None}
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FILTER (WHERE state = 'done'), COUNT(*) FILTER (WHERE state = 'done' AND archived_at IS NOT NULL) FROM videos")
@@ -596,6 +645,15 @@ async def _stored_media(request: Request, job_id: str, kind: str, disposition: s
             media_type=media_store.content_type(path),
             headers={"Content-Disposition": f'{disposition}; filename="{filename}"', "Cache-Control": "private, max-age=86400"},
         )
+    name = media_store.remote_name(kind)
+    remote = media_store.remote_url(job_id, name) if name else None
+    if remote:
+        ctype = media_store.content_type(Path(name))
+        streamed = await _proxy_stream(request, remote, ctype, disposition, filename,
+                                       extra_headers=media_store.remote_headers(), missing_ok=True,
+                                       cache="private, max-age=86400")
+        if streamed is not None:
+            return streamed
     store = media_store.r2_store()
     key = media_store.r2_key(job_id, kind) if store else None
     if not store or not key:
@@ -1652,6 +1710,7 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
     # The cancelled task can return while upload_file is still in a worker thread.
     await media_store.wait_writes(job_id)
     media_store.remove(job_id)
+    await media_store.remote_remove(job_id)
     store = media_store.r2_store()
     if store:
         try:
@@ -1707,8 +1766,10 @@ async def api_media(request: Request, job_id: str, kind: str) -> Response:
     return await _proxy_stream(request, source, content_type, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
 
 
-async def _proxy_stream(request: Request, source: str, content_type: str, disposition: str, filename: str) -> StreamingResponse:
-    headers = {}
+async def _proxy_stream(request: Request, source: str, content_type: str, disposition: str, filename: str, *,
+                        extra_headers: dict[str, str] | None = None, missing_ok: bool = False,
+                        cache: str | None = None) -> StreamingResponse | None:
+    headers = dict(extra_headers or {})
     range_header = request.headers.get("range")
     if range_header:
         headers["Range"] = range_header
@@ -1718,7 +1779,13 @@ async def _proxy_stream(request: Request, source: str, content_type: str, dispos
         res = await client.send(req, stream=True)
     except httpx.HTTPError:
         await client.aclose()
+        if missing_ok:
+            return None
         raise HTTPException(status_code=502, detail="Не удалось получить файл.")
+    if missing_ok and (res.status_code == 404 or res.status_code >= 500):
+        await res.aclose()
+        await client.aclose()
+        return None
     if res.status_code >= 400:
         await res.aclose()
         await client.aclose()
@@ -1734,6 +1801,8 @@ async def _proxy_stream(request: Request, source: str, content_type: str, dispos
         out_headers["Content-Range"] = res.headers["content-range"]
     if res.headers.get("accept-ranges"):
         out_headers["Accept-Ranges"] = res.headers["accept-ranges"]
+    if cache:
+        out_headers["Cache-Control"] = cache
 
     async def stream():
         try:
