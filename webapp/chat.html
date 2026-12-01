@@ -35,6 +35,11 @@ label{display:grid;gap:.3rem}.mode{min-width:min(100%,14rem)}[hidden]{display:no
 <label id="frames-label">Опорные кадры в порядке сцен
 <input id="frames" type="file" accept="image/jpeg,image/png,image/webp" multiple>
 <small class="muted" id="frame-order">От 2 до 9 файлов, до 15 МБ каждый.</small></label>
+<details id="scene-details"><summary>Настроить сцены и звук</summary>
+<label for="actions">Действия между кадрами, по одному на строку</label>
+<textarea id="actions" rows="3" maxlength="4008"></textarea>
+<label><span><input id="music" type="checkbox" checked> Добавить музыку</span></label>
+</details>
 <p id="error" class="error" role="alert" hidden></p>
 </form>
 </main>
@@ -110,7 +115,7 @@ async function track(id, box) {
   } finally { stop.remove(); bar.remove(); }
 }
 function refresh() {
-  get('frames-label').hidden = mode.value !== 'wan';
+  get('frames-label').hidden = get('scene-details').hidden = mode.value !== 'wan';
   get('send').disabled = mode.disabled = frames.disabled = busy;
 }
 mode.onchange = refresh;
@@ -142,7 +147,8 @@ form.onsubmit = async event => {
   const box = message(prompt);
   try {
     const job = wan
-      ? await api('/api/chat/wan', {prompt, frames:await Promise.all(files.map(encode))})
+      ? await api('/api/chat/wan', {prompt, frames:await Promise.all(files.map(encode)),
+          actions:get('actions').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean), music:get('music').checked})
       : await api('/api/jobs', {manifest:prompt, backend:'preview'});
     messages.push({id:job.id, prompt}); save();
     if (get('prompt').value.trim() === prompt) get('prompt').value = '';

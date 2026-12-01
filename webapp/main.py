@@ -304,6 +304,8 @@ def api_video(job_id: str, download: int = 0):
 class WanChatRequest(BaseModel):
     prompt: str = Field(max_length=2500)
     frames: list[str] = Field(min_length=2, max_length=9)
+    actions: list[str] = Field(default_factory=list, max_length=8)
+    music: bool = True
 
 
 @app.post("/api/chat/wan", status_code=202)
@@ -311,7 +313,7 @@ def api_create_wan_chat_job(req: WanChatRequest):
     if not isinstance(jobs, SharedJobManager):
         raise HTTPException(503, "Wan requires the shared render worker.")
     try:
-        manifest, frames = prepare_wan_job(req.prompt, req.frames)
+        manifest, frames = prepare_wan_job(req.prompt, req.frames, req.actions, req.music)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     job = jobs._create(manifest, "wan", frames)

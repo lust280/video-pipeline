@@ -7,6 +7,7 @@ from .assemble import RenderError, join_cut_clips
 from .comfy import ComfyClient, load_workflow, missing_models
 from .preview import find_ffmpeg
 from .renovation import reference_frames
+from .soundtrack import add_soundtrack
 
 WORKFLOW = Path(__file__).parent / "workflows/wan22-fkf.api.json"
 
@@ -23,15 +24,19 @@ def wan_endpoint():
     return endpoint
 
 
-def prepare_wan_job(prompt, frames):
+def prepare_wan_job(prompt, frames, actions=(), music=True):
     title = prompt.strip()
     if not title or not 2 <= len(frames) <= 9:
         raise ValueError("Enter a prompt and attach 2–9 keyframes in order.")
+    if actions and (len(actions) != len(frames) - 1 or any(len(action) > 500 for action in actions)):
+        raise ValueError("Provide one direction of up to 500 characters per transition.")
     labels = tuple(f"Keyframe {i}" for i in range(1, len(frames) + 1))
     images = reference_frames(frames, labels)
     return {
         "title": title[:120],
         "prompt": title,
+        "actions": list(actions),
+        "music": music,
         "duration": (len(images) - 1) * 81 / 16,
     }, images
 
@@ -64,7 +69,8 @@ def render_wan(manifest, output, settings, job_id, progress, cancelled):
         progress(.1 + .82 * i / count, f"Generating clip {i + 1} of {count}")
         workflow["80"]["inputs"]["image"] = start
         workflow["89"]["inputs"]["image"] = end
-        workflow["90"]["inputs"]["text"] = manifest["prompt"]
+        actions = manifest.get("actions", [])
+        workflow["90"]["inputs"]["text"] = (actions[i] + "\n" if actions else "") + manifest["prompt"]
         workflow["83"]["inputs"]["filename_prefix"] = f"video/wan-chat-{job_id}-{i}"
         pid = comfy.submit(workflow)
         # Let the current clip finish on the shared worker before cancelling
@@ -77,4 +83,9 @@ def render_wan(manifest, output, settings, job_id, progress, cancelled):
         path.rename(clip)
         clips.append(clip)
     progress(.94, "Joining clips")
-    join_cut_clips(find_ffmpeg(settings), clips, output, folder, cancelled)
+    ffmpeg = find_ffmpeg(settings)
+    joined = folder / "joined.mp4" if manifest.get("music") else output
+    join_cut_clips(ffmpeg, clips, joined, folder, cancelled)
+    if manifest.get("music"):
+        progress(.97, "Adding soundtrack")
+        add_soundtrack(ffmpeg, joined, output, manifest["duration"], cancelled)
