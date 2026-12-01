@@ -1093,7 +1093,7 @@ async function retryItem(item, target = chatId) {
   if (!item) return;
   announce('Отправляю ещё раз…');
   const previous = item.id;
-  const result = await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video'});
+  const result = await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video', onWaking: text => announce(text)});
   item.id = result.id;
   saveChats();
   if (previous) activeJobs.delete(previous);
@@ -1195,7 +1195,7 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     const context = source === chat.items[0] ? original : original + '\nPrevious version request: ' + source.prompt;
     generationPrompt = 'Requested change: ' + prompt + '\nVideo context: ' + context;
   }
-  const result = await generate(generationPrompt, seconds, image, {mode});
+  const result = await generate(generationPrompt, seconds, image, {mode, onWaking: text => announce(text)});
   if (!chat) {
     chat = {id:result.id,title:chatTitleFromPrompt(prompt),items:[]};
     chats.unshift(chat);

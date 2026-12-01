@@ -80,13 +80,28 @@ export async function generate(prompt, seconds = 5, image = null, options = {}) 
   if (mode && mode !== 'video') body.mode = mode;
   if (options.before) body.before = options.before;
   if (options.after) body.after = options.after;
-  const result = await request('/generate', {
-    method: 'POST',
-    body: JSON.stringify(body),
-    retries: 4,
-  });
+  // With GPU auto-sleep the backend answers 202 {state: 'waking'} and charges nothing
+  // until the GPU server is up. Show the message and retry the same request.
+  const deadline = Date.now() + 20 * 60 * 1000;
+  let result = null;
+  for (;;) {
+    result = await request('/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      retries: 4,
+    });
+    if (result?.state !== 'waking') break;
+    if (typeof options.onWaking === 'function') options.onWaking(result.message || 'Запускаем сервер…', result.etaSeconds);
+    if (Date.now() > deadline) throw new Error('Сервер генерации не запустился. Попробуй ещё раз.');
+    await sleep(15000);
+  }
+  if (typeof options.onWaking === 'function') options.onWaking('', 0);
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
   return {id: result.id};
+}
+
+export async function gpuStatus() {
+  return request('/gpu/status', {retries: 0});
 }
 
 export async function getStatus(id, options = {}) {
