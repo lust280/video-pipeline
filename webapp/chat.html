@@ -34,7 +34,7 @@ label{display:grid;gap:.3rem}.mode{min-width:min(100%,14rem)}[hidden]{display:no
 </div>
 <label id="frames-label">Опорные кадры в порядке сцен
 <input id="frames" type="file" accept="image/jpeg,image/png,image/webp" multiple>
-<small class="muted" id="frame-order">От 2 до 9 файлов, до 1 МБ каждый.</small></label>
+<small class="muted" id="frame-order">От 2 до 9 файлов, до 15 МБ каждый.</small></label>
 <p id="error" class="error" role="alert" hidden></p>
 </form>
 </main>
@@ -115,22 +115,26 @@ function refresh() {
 }
 mode.onchange = refresh;
 frames.onchange = () => {
-  get('frame-order').textContent = [...frames.files].map((file, i) => (i + 1) + '. ' + file.name).join(' · ') || 'От 2 до 9 файлов, до 1 МБ каждый.';
+  get('frame-order').textContent = [...frames.files].map((file, i) => (i + 1) + '. ' + file.name).join(' · ') || 'От 2 до 9 файлов, до 15 МБ каждый.';
 };
-const encode = file => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => resolve(reader.result.split(',')[1]);
-  reader.onerror = () => reject(Error('Не удалось прочитать опорный кадр.'));
-  reader.readAsDataURL(file);
-});
+async function encode(file) {
+  const image = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = 720; canvas.height = 1280;
+  const scale = Math.max(canvas.width / image.width, canvas.height / image.height);
+  const w = image.width * scale, h = image.height * scale;
+  canvas.getContext('2d').drawImage(image, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+  image.close();
+  return canvas.toDataURL('image/jpeg', 0.88).split(',')[1];
+}
 form.onsubmit = async event => {
   event.preventDefault();
   if (busy) return;
   const prompt = get('prompt').value.trim(), files = [...frames.files], wan = mode.value === 'wan';
   const error = get('error');
   error.hidden = true;
-  if (!prompt || (wan && (files.length < 2 || files.length > 9 || files.some(file => file.size > 1000000)))) {
-    error.textContent = 'Введи описание и, для Wan, приложи 2–9 кадров до 1 МБ каждый.';
+  if (!prompt || (wan && (files.length < 2 || files.length > 9 || files.some(file => file.size > 15000000)))) {
+    error.textContent = 'Введи описание и, для Wan, приложи 2–9 кадров до 15 МБ каждый.';
     error.hidden = false;
     return;
   }
