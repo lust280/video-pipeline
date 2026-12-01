@@ -334,3 +334,8 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
     50% { transform: translateY(-4px) scale(.98, 1.03); }
   }
 }
+
+.gen-status { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.gen-status .mascot { flex: 0 0 32px; }
+.gen-status-text { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.gen-status .mascot { animation: bounce 1s ease-in-out infinite alternate; }

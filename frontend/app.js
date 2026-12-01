@@ -527,18 +527,18 @@ function stepsFor(status, fallbackMode) {
 }
 function stepIndex(state, steps) {
   const i = (steps || GEN_STEPS).findIndex(step => step.states.includes(state));
-  return i < 0 ? 0 : i;
+  return i;
 }
 function formatEta(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
-  if (s < 15) return 'Почти готово';
+  if (!s) return '';
   if (s < 60) return 'Осталось около ' + s + ' с';
   const m = Math.max(1, Math.round(s / 60));
   return 'Осталось около ' + m + ' мин';
 }
 function fillGeneration(wrap, status) {
   const state = status?.state || 'queued';
-  const mode = status?.mode === 'transform' ? 'transform' : (wrap.dataset.mode || 'video');
+  const mode = status?.mode || wrap.dataset.mode || 'video';
   const stepList = stepsFor(status, mode);
   const current = stepIndex(state, stepList);
   wrap.dataset.id = wrap.dataset.id || '';
@@ -554,7 +554,14 @@ function fillGeneration(wrap, status) {
       steps.append(row);
     }
   }
+  const heading = wrap.querySelector('.gen-status-text');
+  const description = status?.connectionMessage || status?.message
+    || (state === 'connecting' ? 'Запрашиваю статус…' : stepList[current]?.label || 'Генерация продолжается');
+  if (heading.textContent !== description) heading.textContent = description;
+  steps.hidden = current < 0;
   [...steps.children].forEach((row, index) => {
+    if (index === current) row.setAttribute('aria-current', 'step');
+    else row.removeAttribute('aria-current');
     row.className = index < current ? 'done' : index === current ? 'current' : '';
     const mark = row.querySelector('.gen-mark');
     mark.replaceChildren();
@@ -567,14 +574,17 @@ function fillGeneration(wrap, status) {
     bar.append(node('i'));
     wrap.append(bar);
   }
-  const pct = Math.round(Math.max(0, Math.min(1, Number(status?.progress) || 0)) * 100);
-  bar.setAttribute('aria-valuemin', '0');
-  bar.setAttribute('aria-valuemax', '100');
-  bar.setAttribute('aria-valuenow', String(pct));
-  bar.firstElementChild.style.width = pct + '%';
+  const pct = Number.isFinite(status?.progress)
+    ? Math.round(Math.max(0, Math.min(1, status.progress)) * 100) : null;
+  bar.setAttribute('aria-label', 'Прогресс генерации');
+  if (pct === null) bar.removeAttribute('aria-valuenow');
+  else bar.setAttribute('aria-valuenow', String(pct));
+  bar.firstElementChild.style.width = (pct ?? 0) + '%';
+  bar.hidden = pct === null;
   let eta = wrap.querySelector('.gen-eta');
   if (!eta) eta = wrap.appendChild(node('p', 'gen-eta'));
-  eta.textContent = formatEta(status?.eta_s);
+  eta.textContent = [pct === null ? '' : pct + '%', formatEta(status?.eta_s)].filter(Boolean).join(' · ');
+  eta.hidden = !eta.textContent;
   const parts = Number(status?.parts) || 0;
   const urls = Array.isArray(status?.partUrls) ? status.partUrls : [];
   const n = Math.max(urls.length, Number(status?.part) || 0);
@@ -607,6 +617,15 @@ function fillGeneration(wrap, status) {
 function generationCard(status, id) {
   const wrap = node('div', 'generation-card');
   wrap.dataset.id = id;
+  const header = node('div', 'gen-status');
+  const mascot = node('img', 'mascot');
+  mascot.src = 'assets/mascot.svg';
+  mascot.width = mascot.height = 32;
+  mascot.alt = '';
+  const label = node('p', 'gen-status-text');
+  label.setAttribute('role', 'status');
+  header.append(mascot, label);
+  wrap.append(header);
   fillGeneration(wrap, status);
   return wrap;
 }
@@ -662,7 +681,7 @@ function renderThread() {
       retry.type = 'button';
       answer.append(retry);
     } else {
-      answer.append(generationCard(status || {state:'queued', message: item.mode === 'transform' ? 'Рисую «было»' : 'Придумываю сцену', progress:0, mode: item.mode}, item.id));
+      answer.append(generationCard(status || {state:'connecting', mode: item.mode}, item.id));
     }
     thread.append(user,answer);
   }
@@ -674,7 +693,6 @@ function statusFingerprint(status) {
     status.part, status.parts, (status.partUrls || []).join('|'),
   ].join('\0');
 }
-const MIN_STEP_MS = 1500;
 const STALL_GRACE_MS = 5 * 60 * 1000;
 
 function isUnknownJobError(error) {
@@ -697,67 +715,65 @@ async function retryItem(item, target = chatId) {
 
 async function track(id) {
   if (activeJobs.has(id) && activeJobs.get(id)._tracking) return;
-  const initial = activeJobs.get(id) || {state:'queued', message:'Придумываю сцену', progress:0, mode: selectedMode};
-  initial._tracking = true;
-  activeJobs.set(id, initial);
-  renderThread();
-  let last = '';
-  let lastChange = Date.now();
-  let lastEta = Number(initial.eta_s) || 0;
-  let shownState = initial.state || 'queued';
-  let shownAt = Date.now();
+  const item = chats.flatMap(chat => chat.items).find(row => row.id === id);
   const started = Date.now();
+  let lastChange = started;
+  let last = '';
+  let status = {state: 'connecting', mode: item?.mode, _tracking: true};
+  activeJobs.set(id, status);
+  renderThread();
+  function update(patch) {
+    if (Object.entries(patch).every(([key, value]) => status[key] === value)) return;
+    status = {...status, ...patch, _tracking: true};
+    activeJobs.set(id, status);
+    const card = document.querySelector('.generation-card[data-id="' + CSS.escape(id) + '"]');
+    if (card) fillGeneration(card, status);
+  }
   try {
-    for (;;) {
-      const age = Date.now() - started;
-      let status;
+    while (activeJobs.has(id)) {
       try {
-        status = await getStatus(id, {retries: age < 20000 ? 3 : 1, retryOn404: age < 15000});
-      } catch (error) {
-        if (isUnknownJobError(error)) {
-          throw new Error('Задача не найдена. Сервер мог перезапуститься — попробуй ещё раз.');
+        const age = Date.now() - started;
+        const next = await getStatus(id, {retries: age < 20000 ? 3 : 1, retryOn404: age < 15000});
+        if (!activeJobs.has(id)) return;
+        if (next.state === 'error' || next.state === 'failed' || next.state === 'cancelled' || next.state === 'canceled') {
+          throw Object.assign(new Error(next.message || 'Генерация завершилась без видео.'), {terminal: true});
         }
-        throw error;
+        if (next.state === 'done') {
+          update({connectionMessage: 'Загружаю готовое видео…'});
+          const video = await getVideo(id);
+          if (!activeJobs.has(id)) return;
+          if (!video?.url) throw new Error('Готовое видео пока недоступно.');
+          videos.set(id, {...video, id});
+          activeJobs.delete(id);
+          renderGallery();
+          renderThread();
+          return;
+        }
+        const mark = statusFingerprint(next);
+        const changed = mark !== last;
+        if (changed) {
+          last = mark;
+          lastChange = Date.now();
+        }
+        const slow = Date.now() - lastChange > Math.max(STALL_GRACE_MS, (next.eta_s || 0) * 1000 + STALL_GRACE_MS);
+        const connectionMessage = slow ? 'Статус давно не менялся. Продолжаю проверять.' : '';
+        if (changed) update({...next, mode: next.mode || item?.mode, connectionMessage});
+        else update({connectionMessage});
+      } catch (error) {
+        if (!activeJobs.has(id)) return;
+        if (error.terminal || error.status === 401 || isUnknownJobError(error)) throw error;
+        update({connectionMessage: 'Связь с генератором прервалась. Проверяю снова…'});
+        await new Promise(resolve => setTimeout(resolve, 4000));
+        continue;
       }
-      if (status.state === 'done') {
-        const video = await getVideo(id);
-        if (!video) throw new Error('Видео пока недоступно.');
-        activeJobs.delete(id);
-        await refreshVideos();
-        renderThread();
-        return;
-      }
-      const steps = stepsFor(status);
-      const incoming = stepIndex(status.state, steps);
-      const shown = stepIndex(shownState, steps);
-      if (incoming > shown && status.state !== 'done') {
-        const wait = MIN_STEP_MS - (Date.now() - shownAt);
-        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-      }
-      if (status.state !== shownState) {
-        shownState = status.state;
-        shownAt = Date.now();
-      }
-      const mark = statusFingerprint(status);
-      status._tracking = true;
-      activeJobs.set(id, status);
-      if (mark !== last) {
-        last = mark;
-        lastChange = Date.now();
-        lastEta = Number(status.eta_s) || 0;
-        const card = document.querySelector('.generation-card[data-id="' + CSS.escape(id) + '"]');
-        if (card) fillGeneration(card, status);
-        else renderThread();
-      } else if (Date.now() - lastChange > Math.max(STALL_GRACE_MS, lastEta * 1000 + STALL_GRACE_MS)) {
-        throw new Error('Генерация зависла. Попробуй ещё раз.');
-      }
-      await new Promise(resolve => setTimeout(resolve, 800));
+      await new Promise(resolve => setTimeout(resolve, 1200));
     }
   } catch (error) {
     activeJobs.set(id, {error: error.message || 'Ошибка генерации.'});
     renderThread();
   }
 }
+
 async function send(prompt, seconds, image, target = chatId, mode = selectedMode, source = null) {
   if (!session.user) throw new Error('Войди через Google, чтобы создать видео.');
   let chat = chats.find(row => row.id === target);

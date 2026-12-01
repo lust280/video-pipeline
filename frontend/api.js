@@ -87,17 +87,17 @@ export async function getStatus(id, options = {}) {
     retryOn404: Boolean(options.retryOn404),
   });
   if (!status) throw new Error('Нет статуса задачи.');
-  if (status.state === 'error') throw new Error(status.message || 'Ошибка генерации.');
+
   const urls = Array.isArray(status.partUrls) ? status.partUrls.filter(u => typeof u === 'string' && u) : [];
   return {
     state: status.state,
     message: status.message,
-    progress: Number(status.progress) || 0,
+    progress: status.progress == null || !Number.isFinite(Number(status.progress)) ? null : Number(status.progress),
     eta_s: Number(status.eta_s) || 0,
     part: Number(status.part) || 0,
     parts: Number(status.parts) || 0,
     partUrls: urls,
-    mode: status.mode === 'transform' ? 'transform' : 'video',
+    mode: ['transform', 'video'].includes(status.mode) ? status.mode : undefined,
   };
 }
 
