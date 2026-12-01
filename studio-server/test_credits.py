@@ -86,6 +86,15 @@ def test_estimate_revenue():
     # refund restores previously consumed paid credits
     ledger = [(20, "stripe:start"), (-2, "generate"), (2, "generate_refund")]
     assert estimate_revenue(ledger, 2, packs=packs) == round(2 * start_unit, 6)
+    # a refunded welcome lot stays in front of the paid pack
+    refunded_welcome = [
+        (2, "welcome"),
+        (250, "stripe:studio"),
+        (-2, "generate"),
+        (2, "generate_refund"),
+    ]
+    assert estimate_revenue(refunded_welcome, 2, packs=packs) == 0
+    assert estimate_revenue(refunded_welcome, 3, packs=packs) == round(studio_unit, 6)
 
 def test_summarize_days():
     start = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)  # 13:00 Europe/Berlin

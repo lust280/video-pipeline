@@ -414,8 +414,9 @@ async def api_generate(request: Request) -> Any:
         "seconds": seconds,
         "image": body.get("image"),
     }
-    if body.get("mode") and body.get("mode") != "video":
-        payload["mode"] = body.get("mode")
+    mode = body.get("mode") if body.get("mode") in {"video", "transform"} else "video"
+    if mode != "video":
+        payload["mode"] = mode
     if body.get("before"):
         payload["before"] = body.get("before")
     if body.get("after"):
@@ -454,7 +455,7 @@ async def api_generate(request: Request) -> Any:
                        started_at = COALESCE(videos.started_at, EXCLUDED.started_at),
                        credits_charged = EXCLUDED.credits_charged,
                        revenue = EXCLUDED.revenue""",
-                (job_id, uid, body.get("prompt"), seconds, body.get("mode") or "video", "queued", "Принято", charged, expected_revenue),
+                (job_id, uid, body.get("prompt"), seconds, mode, "queued", "Принято", charged, expected_revenue),
             )
     user = fetch_user(uid)
     return {"id": job_id, "credits": user["credits"], "unlimited": is_free_email(user.get("email"))}

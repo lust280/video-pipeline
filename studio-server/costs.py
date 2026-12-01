@@ -43,8 +43,9 @@ def estimate_revenue(
     """USD revenue for `charged` credits using FIFO lots from the ledger.
 
     Welcome lots and FREE_EMAILS (unlimited / charged=0) are 0. Stripe pack
-    lots use that pack's price per credit. generate_refund restores the
-    most recently consumed lots.
+    lots use that pack's price per credit. generate_refund puts the most
+    recently consumed lots back at the front, in their original FIFO order,
+    so a refunded welcome lot stays ahead of a paid pack.
     """
     if unlimited or charged <= 0:
         return 0.0
@@ -56,13 +57,16 @@ def estimate_revenue(
         if qty > 0:
             if (reason or "").strip() == "generate_refund" and consumed:
                 left = qty
+                restored: list[list[float]] = []
                 while left > 0 and consumed:
                     last = consumed.pop()
                     take = min(last[0], left)
-                    lots.append([take, last[1]])
+                    restored.append([take, last[1]])
                     left -= take
                     if last[0] > take:
                         consumed.append([last[0] - take, last[1]])
+                # Pop order is newest-first; reversing puts the oldest lot first.
+                lots = list(reversed(restored)) + lots
                 if left > 0:
                     lots.append([float(left), unit_price_for_reason("stripe:studio", packs)])
             else:

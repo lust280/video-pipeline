@@ -39,14 +39,29 @@
     const money = (n) => (n == null || Number.isNaN(n) ? '—' : Number(n).toLocaleString('en-US', {style:'currency', currency:'USD', minimumFractionDigits: 2, maximumFractionDigits: 4}));
     const num = (n, d=2) => (n == null || Number.isNaN(n) ? '—' : Number(n).toLocaleString('ru-RU', {maximumFractionDigits: d}));
     const cls = (n) => n > 0 ? 'pos' : n < 0 ? 'neg' : '';
+    function esc(value) {
+      return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
     const when = (iso) => {
       if (!iso) return '—';
       const dt = new Date(iso);
       return dt.toLocaleString('ru-RU', {timeZone: 'Europe/Berlin'});
     };
+    function cell(value) {
+      if (value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'html')) return value.html;
+      return esc(value);
+    }
+    function marginCell(n) {
+      return {html: '<span class="' + cls(n) + '">' + esc(money(n)) + '</span>'};
+    }
     function table(headers, rows) {
-      const thead = '<tr>' + headers.map(h => '<th>' + h + '</th>').join('') + '</tr>';
-      const body = rows.length ? rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') : '<tr><td colspan="' + headers.length + '">Пока нет данных.</td></tr>';
+      const thead = '<tr>' + headers.map(h => '<th>' + esc(h) + '</th>').join('') + '</tr>';
+      const body = rows.length ? rows.map(r => '<tr>' + r.map(c => '<td>' + cell(c) + '</td>').join('') + '</tr>').join('') : '<tr><td colspan="' + headers.length + '">Пока нет данных.</td></tr>';
       return '<table><thead>' + thead + '</thead><tbody>' + body + '</tbody></table>';
     }
     function card(label, value) {
@@ -74,7 +89,7 @@
       document.getElementById('totals').innerHTML = [
         card('Себестоимость роликов', money(t.compute_cost)),
         card('Выручка (оценка)', money(t.revenue)),
-        card('Маржа', '<span class="' + cls(t.margin) + '">' + money(t.margin) + '</span>'),
+        card('Маржа', marginCell(t.margin).html),
         card('Средняя себестоимость / 5 с', money(t.avg_cost_per_5s)),
         card('GPU-секунды роликов', num(t.gpu_seconds, 1)),
         card('Списано кредитов', num(t.credits_charged, 0)),
@@ -84,7 +99,7 @@
         (data.days || []).map(d => [
           d.date, num(d.videos, 0), num(d.video_seconds, 0), num(d.gpu_seconds, 1),
           num(d.credits_charged, 0), money(d.compute_cost), money(d.revenue),
-          '<span class="' + cls(d.margin) + '">' + money(d.margin) + '</span>',
+          marginCell(d.margin),
           money(d.avg_cost_per_5s),
         ])
       );
@@ -95,7 +110,7 @@
           v.mode || 'video', v.state || '—',
           num(v.video_seconds, 0), num(v.gpu_seconds, 1), num(v.credits_charged, 0),
           money(v.compute_cost), money(v.revenue),
-          '<span class="' + cls(v.margin) + '">' + money(v.margin) + '</span>',
+          marginCell(v.margin),
           money(v.avg_cost_per_5s),
         ])
       );
