@@ -15,8 +15,7 @@ const desktop = matchMedia('(min-width: 900px)');
 const color = matchMedia('(prefers-color-scheme: dark)');
 const activeJobs = new Map();
 let videos = new Map();
-let chats = read(CHAT_KEY, [{id:'demo', title:'Утро у кирпичной пекарни',
-  items:[{id:'demo-bakery', prompt:'Утро у кирпичной пекарни', seconds:5}]}]);
+let chats = read(CHAT_KEY, []);
 if (!Array.isArray(chats)) chats = [];
 let chatId = null, attachment = null, pending = false, removalId = null;
 let theme = read(THEME_KEY, 'system');
