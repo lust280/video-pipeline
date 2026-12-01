@@ -1775,6 +1775,7 @@ function renderAccount() {
   $('menu-button').hidden = !user;
   $('shell').classList.toggle('guest', !user);
   if (!user) setMenu(false);
+  else if (desktop.matches) setMenu(true);
   $('login-button').hidden = Boolean(user);
   $('account-user').hidden = !user;
   if (user) {
