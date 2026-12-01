@@ -157,15 +157,25 @@ form.onsubmit = async event => {
   } catch (error) { add(box, 'p', error.message, 'error'); }
   finally { busy = false; refresh(); }
 };
-refresh();
-const restored = messages.map(item => {
-  const box = message(item.prompt);
-  return track(item.id, box).catch(error => add(box, 'p', error.message, 'error'));
-});
-if (restored.length) {
-  busy = true; refresh();
-  Promise.allSettled(restored).finally(() => { busy = false; refresh(); });
+async function restoreThread() {
+  const linkedId = new URLSearchParams(location.search).get('job');
+  if (linkedId && /^[a-z0-9]{1,64}$/i.test(linkedId) && !messages.some(item => item.id === linkedId)) {
+    try {
+      const job = await api('/api/jobs/' + linkedId);
+      messages.push({id:linkedId, prompt:job.title});
+      save();
+    } catch (error) {
+      get('error').textContent = error.message;
+      get('error').hidden = false;
+    }
+  }
+  await Promise.allSettled(messages.map(item => {
+    const box = message(item.prompt);
+    return track(item.id, box).catch(error => add(box, 'p', error.message, 'error'));
+  }));
 }
+busy = true; refresh();
+restoreThread().finally(() => { busy = false; refresh(); });
 </script>
 </body>
 </html>
