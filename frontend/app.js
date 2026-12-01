@@ -1773,9 +1773,10 @@ function renderAccount() {
   $('sign-in').hidden = Boolean(user);
   $('composer-wrap').hidden = !user;
   $('menu-button').hidden = !user;
+  const wasGuest = $('shell').classList.contains('guest');
   $('shell').classList.toggle('guest', !user);
   if (!user) setMenu(false);
-  else if (desktop.matches) setMenu(true);
+  else if (wasGuest && desktop.matches) setMenu(true);
   $('login-button').hidden = Boolean(user);
   $('account-user').hidden = !user;
   if (user) {
