@@ -203,6 +203,41 @@ def test_retry_reuses_the_inflight_job(monkeypatch):
     assert len(state["posts"]) == 1
 
 
+def test_reenhance_uses_the_stable_pod_path():
+    assert main._postprocess_target({
+        "id": "abc",
+        "mode": "enhance",
+        "url": "https://old-pod-19123.proxy.runpod.net/media/pp-abc/video.mp4",
+    }) == {"url": "/media/pp-abc/video.mp4"}
+    assert main._postprocess_target({"id": "src", "mode": "video", "url": "https://pod/media/src/video.mp4"}) == {"id": "src"}
+
+
+def test_asleep_enhance_reads_the_pp_folder(monkeypatch):
+    monkeypatch.setattr(main, "require_user", lambda request: 7)
+
+    async def no_copy(*args, **kwargs):
+        return None
+
+    async def asleep():
+        return None
+
+    async def proxy(request, source, content_type, disposition, filename):
+        return main.Response(content=b"ok")
+
+    keys = []
+    monkeypatch.setattr(main, "_load_video", lambda uid, job_id: {
+        "id": job_id, "mode": "enhance", "state": "done", "url": "https://old-pod/media/pp-job/video.mp4",
+    })
+    monkeypatch.setattr(main, "_stored_media", no_copy)
+    monkeypatch.setattr(main, "gpu_autosleep_enabled", lambda: True)
+    monkeypatch.setattr(main.gpu, "ready_base", asleep)
+    monkeypatch.setattr(main, "presign_get", lambda key: keys.append(key) or "https://s3.example/file")
+    monkeypatch.setattr(main, "_proxy_stream", proxy)
+    response = TestClient(main.app).get("/api/media/job/video")
+    assert response.status_code == 200
+    assert keys == ["t2v/out/pp-job/final.mp4"]
+
+
 def test_both_toggles_off_is_rejected(monkeypatch):
     state = install(monkeypatch, credits=5)
     response = TestClient(main.app).post(

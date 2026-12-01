@@ -1038,8 +1038,10 @@ def _flag(body: dict[str, Any], name: str) -> bool:
 
 
 def _postprocess_target(video: dict[str, Any]) -> dict[str, Any]:
+    # Enhanced files stay at /media/pp-<id>/ on the volume. A stored absolute URL
+    # points at a pod that autosleep may already have replaced.
     if video.get("mode") == "enhance":
-        return {"url": video.get("url") or f"/media/pp-{video['id']}/video.mp4"}
+        return {"url": f"/media/pp-{video['id']}/video.mp4"}
     return {"id": video["id"]}
 
 
@@ -1440,7 +1442,8 @@ async def api_media(request: Request, job_id: str, kind: str) -> Response:
             source = rebase_pod_url(source, base)
         else:
             # Pod asleep: read the file straight from the network volume (RunPod S3 API).
-            key = media_key(job_id, kind)
+            # Enhanced clips are stored under t2v/out/pp-<id>/, not the studio job id.
+            key = media_key(media_id, kind)
             source = presign_get(key) if key else None
             if not source:
                 raise PodAsleep("GPU pod is asleep")

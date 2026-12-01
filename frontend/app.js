@@ -1114,7 +1114,15 @@ async function retryItem(item, target = chatId) {
   if (!item) return;
   announce('Отправляю ещё раз…');
   const previous = item.id;
-  const result = await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video', onWaking: text => announce(text)});
+  if (item.mode === 'enhance' && !item.previousId) throw new Error('Не найден исходный ролик для улучшения.');
+  const result = item.mode === 'enhance'
+    ? await enhanceVideo(item.previousId, {
+        upscale: item.upscale !== false,
+        interpolate: item.interpolate !== false,
+        onWaking: text => announce(text),
+      })
+    : await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video', onWaking: text => announce(text)});
+  if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
   item.id = result.id;
   saveChats();
   if (previous) activeJobs.delete(previous);
@@ -1414,6 +1422,7 @@ function creditCost(seconds) {
   return Math.max(1, Math.ceil(value / 5));
 }
 let enhanceTarget = null;
+let enhanceBusy = false;
 function openEnhance(video) {
   if (!video?.id) return;
   enhanceTarget = video;
@@ -1430,6 +1439,7 @@ for (const id of ['enhance-upscale', 'enhance-smooth']) {
   $(id).onclick = () => $(id).setAttribute('aria-pressed', String(!enhancePressed(id)));
 }
 $('enhance-confirm').onclick = () => {
+  if (enhanceBusy) return;
   const video = enhanceTarget;
   if (!video) return;
   const upscale = enhancePressed('enhance-upscale');
@@ -1438,8 +1448,15 @@ $('enhance-confirm').onclick = () => {
     announce('Выбери чёткость или плавность.');
     return;
   }
+  enhanceBusy = true;
+  $('enhance-confirm').disabled = true;
   setSheet(null, false);
-  startEnhance(video, upscale, smooth).catch(error => showGenerationError(error));
+  startEnhance(video, upscale, smooth)
+    .catch(error => showGenerationError(error))
+    .finally(() => {
+      enhanceBusy = false;
+      $('enhance-confirm').disabled = false;
+    });
 };
 async function startEnhance(video, upscale, smooth) {
   const result = await enhanceVideo(video.id, {upscale, interpolate: smooth, onWaking: text => announce(text)});
@@ -1458,6 +1475,8 @@ async function startEnhance(video, upscale, smooth) {
     seconds: video.seconds,
     mode: 'enhance',
     previousId: video.id,
+    upscale,
+    interpolate: smooth,
   });
   saveChats();
   showChat(chat.id);
