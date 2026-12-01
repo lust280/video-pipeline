@@ -1132,6 +1132,10 @@ async function retryItem(item, target = chatId) {
       })
     : await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video', onWaking: text => announce(text)});
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
+  if (Number.isFinite(result.credits)) {
+    session.credits = result.credits;
+    renderAccount();
+  }
   item.id = result.id;
   saveChats();
   if (previous) activeJobs.delete(previous);
@@ -1234,6 +1238,10 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     generationPrompt = 'Requested change: ' + prompt + '\nVideo context: ' + context;
   }
   const result = await generate(generationPrompt, seconds, image, {mode, onWaking: text => announce(text)});
+  if (Number.isFinite(result.credits)) {
+    session.credits = result.credits;
+    renderAccount();
+  }
   if (!chat) {
     chat = {id:result.id,title:chatTitleFromPrompt(prompt),items:[]};
     chats.unshift(chat);

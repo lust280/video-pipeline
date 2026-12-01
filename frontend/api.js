@@ -97,7 +97,7 @@ export async function generate(prompt, seconds = 5, image = null, options = {}) 
   }
   if (typeof options.onWaking === 'function') options.onWaking('', 0);
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
-  return {id: result.id};
+  return {id: result.id, credits: result.credits, unlimited: result.unlimited};
 }
 
 export async function gpuStatus() {
