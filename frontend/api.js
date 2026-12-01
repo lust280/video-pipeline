@@ -1,55 +1,61 @@
-const KEY = 'video-chat-mock-v1';
-const DEMO = new URL('./assets/demo.mp4', import.meta.url).href;
-const POSTER = new URL('./assets/bakery.jpg', import.meta.url).href;
-const PICTURE = new URL('./assets/interior.jpg', import.meta.url).href;
-const STAGES = ['Придумываю сцену', 'Рисую первый кадр', 'Оживляю видео'];
-const STAGE_TIME = 1250;
-let memory;
+const API_BASE = String(
+  (typeof window !== 'undefined' && window.VIDEO_API_BASE) ||
+  'https://4x64rlqm554zsm-19123.proxy.runpod.net'
+).replace(/\/$/, '');
 
-function read() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY));
-    if (Array.isArray(saved)) return saved;
-  } catch {}
-  return memory ?? [{id:'demo-bakery', prompt:'Утро у кирпичной пекарни', seconds:5, created:0, demo:true}];
-}
-
-function write(rows) {
-  memory = rows;
-  try { localStorage.setItem(KEY, JSON.stringify(rows)); } catch {}
+async function request(path, options = {}) {
+  const headers = {...options.headers};
+  if (options.body && !headers['Content-Type'] && !headers['content-type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const response = await fetch(API_BASE + path, {...options, headers});
+  if (response.status === 204) return null;
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); }
+    catch { data = text; }
+  }
+  if (!response.ok) {
+    const message = (data && (data.message || data.error)) || response.statusText || 'Ошибка запроса';
+    throw new Error(message);
+  }
+  return data;
 }
 
 export async function generate(prompt, seconds = 5, image = null) {
   const clean = String(prompt || '').trim();
-  if (!clean) throw new Error('Введи описание видео.');
-  const id = globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
-  const duration = Math.max(3, Math.min(20, Number(seconds) || 5));
-  write([{id, prompt:clean, seconds:duration, image, created:Date.now()}, ...read()]);
-  return {id};
+  if (!clean && !image) throw new Error('Введи описание видео.');
+  const duration = Math.max(5, Number(seconds) || 5);
+  const result = await request('/generate', {
+    method: 'POST',
+    body: JSON.stringify({prompt: clean, seconds: duration, image: image || null}),
+  });
+  if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
+  return {id: result.id};
 }
 
 export async function getStatus(id) {
-  const job = read().find(row => row.id === id);
-  if (!job) throw new Error('Это видео удалено.');
-  const age = Date.now() - job.created;
-  const index = Math.max(0, Math.floor(age / STAGE_TIME));
-  const done = job.demo || index >= STAGES.length;
-  return {state:done ? 'done' : 'running', message:done ? 'Видео готово' : STAGES[index],
-    progress:done ? 1 : Math.max(0, age / (STAGE_TIME * STAGES.length))};
+  const status = await request('/status/' + encodeURIComponent(id));
+  if (!status) throw new Error('Нет статуса задачи.');
+  if (status.state === 'error') throw new Error(status.message || 'Ошибка генерации.');
+  return {
+    state: status.state,
+    message: status.message,
+    progress: Number(status.progress) || 0,
+  };
 }
 
 export async function getVideo(id) {
-  const job = read().find(row => row.id === id);
-  if (!job) throw new Error('Это видео удалено.');
-  if ((await getStatus(id)).state !== 'done') return null;
-  return {...job, url:DEMO, downloadUrl:DEMO, poster:POSTER, imageUrl:PICTURE};
+  const video = await request('/video/' + encodeURIComponent(id));
+  return video || null;
 }
 
 export async function listVideos() {
-  const videos = await Promise.all(read().map(job => getVideo(job.id)));
-  return videos.filter(Boolean);
+  const videos = await request('/videos');
+  return Array.isArray(videos) ? videos : [];
 }
 
 export async function deleteVideo(id) {
-  write(read().filter(row => row.id !== id));
+  await request('/videos/' + encodeURIComponent(id), {method: 'DELETE'});
 }
