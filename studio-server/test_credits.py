@@ -1,5 +1,14 @@
 from datetime import datetime, timezone, timedelta
-from main import credit_cost, rewrite_media, CREDIT_PACKS, parse_free_emails, is_free_email, public_user
+from main import (
+    credit_cost,
+    rewrite_media,
+    CREDIT_PACKS,
+    parse_free_emails,
+    is_free_email,
+    public_user,
+    payment_from_ledger,
+    payments_from_ledger,
+)
 from costs import (
     avg_cost_per_5s,
     compute_gpu_cost,
@@ -116,6 +125,37 @@ def test_summarize_days():
     assert days[0]["revenue"] == 0.75
     assert days[0]["margin"] == 0.69
     assert days[0]["avg_cost_per_5s"] == 0.02
+
+
+def test_payment_history():
+    paid_at = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    older = paid_at - timedelta(days=1)
+    session_id = "cs_test_secretvalue1234abcd"
+    rows = [
+        (older, 20, "stripe:start", session_id),
+        (paid_at, -2, "generate", None),
+        (paid_at, 2, "welcome", None),
+        (paid_at, 100, "stripe:creator", "cs_live_newerpayment9999"),
+        (paid_at, 20, "stripe:start", ""),
+    ]
+    payments = payments_from_ledger(rows)
+    assert [item["pack"] for item in payments] == ["Creator · 100 кредитов", "Start · 20 кредитов"]
+    latest = payments[0]
+    assert latest["credits"] == 100
+    assert latest["amount"] == 3499
+    assert latest["currency"] == "usd"
+    assert latest["date"] == paid_at.isoformat()
+    assert latest["sessionSuffix"] == "ment9999"
+    assert "cs_live_newerpayment9999" not in str(latest.values())
+    start = payment_from_ledger(older, 20, "stripe:start", session_id)
+    assert start["sessionSuffix"] == session_id[-8:]
+    assert start["amount"] == 799
+    assert start["credits"] == 20
+    assert payment_from_ledger(paid_at, 3, "welcome", "cs_test_x") is None
+    from fastapi.testclient import TestClient
+    import main
+    client = TestClient(main.app)
+    assert client.get("/api/payments").status_code == 401
 
 
 def test_generate_guards_and_stripe_ignores_unpaid(monkeypatch):

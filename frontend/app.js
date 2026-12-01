@@ -1,4 +1,4 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout} from './api.js';
+import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -32,7 +32,7 @@ let theme = read(THEME_KEY, 'system');
 let selectedSeconds = Number(read(DURATION_KEY, 5));
 if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
 let selectedMode = read(MODE_KEY, 'video');
-let session = {user: null, credits: 0, unlimited: false, packs: []};
+let session = {user: null, credits: 0, unlimited: false, packs: [], payments: []};
 if (selectedMode !== 'transform') selectedMode = 'video';
 
 function read(key, fallback) {
@@ -1127,20 +1127,52 @@ function renderAccount() {
     const ownerLink = $('owner-costs-link');
     if (ownerLink) ownerLink.hidden = true;
   }
+  renderPayments();
+}
+function renderPayments() {
+  const box = $('payment-history');
+  const list = $('payment-list');
+  if (!box || !list) return;
+  if (!session.user) {
+    box.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  list.replaceChildren();
+  const payments = session.payments || [];
+  if (!payments.length) {
+    list.append(node('p', '', 'Платежей пока нет'));
+    return;
+  }
+  for (const payment of payments) {
+    const when = payment.date ? new Date(payment.date) : null;
+    const stamp = when && !Number.isNaN(when.getTime())
+      ? when.toLocaleString('ru-RU', {timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short'})
+      : '';
+    const amount = (Number(payment.amount) / 100).toFixed(2) + ' ' + String(payment.currency || 'usd').toUpperCase();
+    const suffix = payment.sessionSuffix ? ' · ' + payment.sessionSuffix : '';
+    const text = (payment.pack || 'Пакет') + ' — ' + creditsLabel(payment.credits) + ' — ' + amount + (stamp ? ' · ' + stamp : '') + suffix;
+    list.append(node('p', '', text));
+  }
 }
 async function refreshSession() {
   try {
     const data = await getMe();
-    session = {user: data.user || null, credits: data.credits || 0, unlimited: Boolean(data.unlimited || (data.user && data.user.unlimited)), packs: data.packs || []};
+    session = {user: data.user || null, credits: data.credits || 0, unlimited: Boolean(data.unlimited || (data.user && data.user.unlimited)), packs: data.packs || [], payments: []};
+    if (session.user) {
+      try { session.payments = await listPayments(); }
+      catch { session.payments = []; }
+    }
   } catch {
-    session = {user: null, credits: 0, unlimited: false, packs: []};
+    session = {user: null, credits: 0, unlimited: false, packs: [], payments: []};
   }
   renderAccount();
 }
 $('logout-button').onclick = async () => {
   try {
     await logout();
-    session = {user: null, credits: 0, unlimited: false, packs: session.packs || []};
+    session = {user: null, credits: 0, unlimited: false, packs: session.packs || [], payments: []};
     renderAccount();
     location.assign('/');
   } catch (error) { announce(error.message); }

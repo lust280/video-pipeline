@@ -115,6 +115,11 @@ export async function deleteVideo(id) {
   await request('/videos/' + encodeURIComponent(id), {method: 'DELETE'});
 }
 
+export async function listPayments() {
+  const data = await request('/payments');
+  return Array.isArray(data?.payments) ? data.payments : [];
+}
+
 export async function getMe() {
   const data = await request('/me');
   return data || {user: null, credits: 0, packs: []};

@@ -101,6 +101,63 @@ def credit_cost(seconds: int) -> int:
     return max(1, math.ceil(max(5, int(seconds or 5)) / 5))
 
 
+def session_id_suffix(session_id: str | None, length: int = 8) -> str:
+    text = str(session_id or "").strip()
+    if len(text) <= length:
+        return text
+    return text[-length:]
+
+
+def payment_from_ledger(
+    created_at: Any,
+    delta: Any,
+    reason: str | None,
+    stripe_session_id: str | None,
+    packs: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """One paid credit purchase. Welcome grants and generation debits are not payments."""
+    text = str(reason or "").strip()
+    if not text.startswith("stripe:"):
+        return None
+    session_id = str(stripe_session_id or "").strip()
+    if not session_id:
+        return None
+    try:
+        credits = int(delta)
+    except (TypeError, ValueError):
+        return None
+    if credits <= 0:
+        return None
+    pack_id = text.split(":", 1)[1].strip()
+    pack = (packs if packs is not None else CREDIT_PACKS).get(pack_id) or {}
+    when = created_at
+    if isinstance(when, datetime):
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        date = when.isoformat()
+    else:
+        date = str(when) if when else None
+    amount = pack.get("amount")
+    return {
+        "date": date,
+        "pack": pack.get("name") or pack_id or "Пакет",
+        "credits": credits,
+        "amount": int(amount) if amount is not None else None,
+        "currency": pack.get("currency") or "usd",
+        "sessionSuffix": session_id_suffix(session_id),
+    }
+
+
+def payments_from_ledger(rows: list[tuple]) -> list[dict[str, Any]]:
+    items = []
+    for row in rows:
+        item = payment_from_ledger(row[0], row[1], row[2], row[3])
+        if item:
+            items.append(item)
+    items.sort(key=lambda item: item.get("date") or "", reverse=True)
+    return items
+
+
 def parse_free_emails(raw: str | None = None) -> set[str]:
     text = os.environ.get("FREE_EMAILS", "") if raw is None else raw
     return {part.strip().lower() for part in str(text).split(",") if part.strip()}
@@ -607,6 +664,24 @@ async def api_media(request: Request, job_id: str, kind: str) -> StreamingRespon
             await client.aclose()
 
     return StreamingResponse(stream(), status_code=res.status_code, headers=out_headers, media_type=content_type)
+
+
+@app.get("/api/payments")
+def api_payments(request: Request) -> dict[str, Any]:
+    uid = require_user(request)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT created_at, delta, reason, stripe_session_id
+                   FROM credit_ledger
+                   WHERE user_id = %s
+                     AND reason LIKE 'stripe:%%'
+                     AND stripe_session_id IS NOT NULL
+                   ORDER BY created_at DESC, id DESC""",
+                (uid,),
+            )
+            rows = cur.fetchall()
+    return {"payments": payments_from_ledger(rows)}
 
 
 @app.get("/api/credits/packs")
