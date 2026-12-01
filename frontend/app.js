@@ -683,7 +683,12 @@ function fillGeneration(wrap, status) {
 function renderSceneTiles(wrap, status, urls) {
   const state = status?.state || 'queued';
   const parts = Number(status?.parts) || 0;
-  const total = state === 'connecting' ? 0 : Math.max(parts, urls.length, Number(status?.part) || 0, 1);
+  // One tile per planned scene from the very first poll: the pod's real part count once it
+  // reports it, until then seconds / 5 (what the card was started with).
+  const planned = Math.max(0, Math.min(24, Number(status?.planned) || 0));
+  const total = status?.mode === 'enhance' ? 0
+    : parts > 1 ? Math.max(parts, urls.length)
+    : Math.max(planned, urls.length, Number(status?.part) || 0, 1);
   let grid = wrap.querySelector('.scene-tiles');
   if (!total) { grid?.remove(); wrap.querySelector('.gen-wait')?.remove(); return; }
   if (!grid) {
@@ -794,6 +799,10 @@ function generationCard(status, id) {
   return wrap;
 }
 
+function plannedScenes(item) {
+  const seconds = Number(item?.seconds) || 0;
+  return seconds > 5 ? Math.min(24, Math.ceil(seconds / 5)) : 1;
+}
 function creditsForSeconds(seconds) {
   const value = Math.max(5, Number(seconds) || 5);
   return Math.max(1, Math.ceil(value / 5));
@@ -1087,7 +1096,7 @@ function renderThread() {
       retry.type = 'button';
       answer.append(retry);
     } else {
-      answer.append(generationCard(status || {state:'connecting', mode: item.mode}, item.id));
+      answer.append(generationCard(status || {state:'connecting', mode: item.mode, planned: plannedScenes(item)}, item.id));
     }
     thread.append(user,answer);
   }
@@ -1142,7 +1151,7 @@ async function track(id) {
   let lastStamp = null;
   let last = '';
   let doneMisses = 0;
-  let status = {state: 'connecting', mode: item?.mode, _tracking: true};
+  let status = {state: 'connecting', mode: item?.mode, planned: plannedScenes(item), _tracking: true};
   activeJobs.set(id, status);
   renderThread();
   const live = () => Boolean(activeJobs.get(id)?._tracking);
@@ -1923,6 +1932,41 @@ $('asset-file').onchange = async () => {
   } catch (error) { announce(error.message); }
 };
 initialize().catch(error => announce(error.message));
+// Keep an open tab / home-screen app from running yesterday's code: re-check the service worker
+// and the server's build id whenever the app comes back to the foreground. A new build reloads
+// the page at once, unless a video is being made right now - then a notice with a button waits.
+const BUILD = new URL(import.meta.url).searchParams.get('v') || '';
+let updateNoticed = false;
+function applyUpdate() {
+  if (updateNoticed) return;
+  if (activeJobs.size) {
+    updateNoticed = true;
+    const bar = node('div', 'update-bar');
+    bar.setAttribute('role', 'status');
+    bar.append(node('span', '', 'Вышла новая версия приложения.'), button('Обновить', () => location.reload(), 'update-reload'));
+    document.body.append(bar);
+    return;
+  }
+  updateNoticed = true;
+  location.reload();
+}
+async function checkBuild(registration) {
+  try { await registration?.update(); } catch {}
+  if (!BUILD || document.visibilityState === 'hidden') return;
+  try {
+    const res = await fetch('/api/health', {cache: 'no-store'});
+    const info = res.ok ? await res.json() : null;
+    if (info?.build && info.build !== BUILD) applyUpdate();
+  } catch {}
+}
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'}).then(registration => {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkBuild(registration);
+    });
+    setInterval(() => checkBuild(registration), 5 * 60 * 1000);
+    checkBuild(registration);
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) applyUpdate(); });
 }

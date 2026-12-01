@@ -383,7 +383,7 @@ def startup() -> None:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled()}, "gpuAutosleep": gpu_autosleep_enabled()}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled()}, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
@@ -1783,19 +1783,52 @@ def owner_page(request: Request) -> FileResponse:
     return FileResponse(OWNER_DIR / "owner.html")
 
 
+def _build_id() -> str:
+    """Identifies the deployed frontend: the git commit on Render, else the newest file's mtime."""
+    commit = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()
+    if commit:
+        return commit[:8]
+    try:
+        newest = max((f.stat().st_mtime_ns for f in FRONTEND_DIR.glob("*") if f.is_file()), default=0)
+    except OSError:
+        newest = 0
+    return format(newest // 1_000_000, "x")
+
+
+NO_CACHE = {"Cache-Control": "no-cache"}
+_SHELL_FILES = (".html", ".js", ".css", ".json", ".webmanifest")
+
+
+def _frontend_file(file: Path) -> Response:
+    """Serve the app shell so a phone never reuses a stale copy: always revalidate, and stamp
+    the asset URLs with the build id (index.html -> style.css?v=, app.js?v=; app.js -> api.js?v=)."""
+    build = _build_id()
+    if file.name in ("index.html", "app.js"):
+        text = file.read_text(encoding="utf-8")
+        if file.name == "index.html":
+            text = text.replace('href="style.css"', f'href="style.css?v={build}"').replace('src="app.js"', f'src="app.js?v={build}"')
+        else:
+            text = text.replace("from './api.js'", f"from './api.js?v={build}'")
+        media = "text/html" if file.suffix == ".html" else "text/javascript"
+        return Response(text, media_type=media, headers=NO_CACHE)
+    if file.suffix in _SHELL_FILES:
+        return FileResponse(file, headers=NO_CACHE)
+    return FileResponse(file)
+
+
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "index.html")
+def index() -> Response:
+    return _frontend_file(FRONTEND_DIR / "index.html")
 
 
 @app.get("/{path:path}")
-def static_or_spa(path: str) -> FileResponse:
+def static_or_spa(path: str) -> Response:
     if path.startswith("api/") or path.startswith("auth/") or path == "owner" or path.startswith("owner/"):
         raise HTTPException(status_code=404, detail="Not found")
     file = _safe_file(path)
     if file:
-        return FileResponse(file)
-    return FileResponse(FRONTEND_DIR / "index.html")
+        return _frontend_file(file)
+    return _frontend_file(FRONTEND_DIR / "index.html")
 
 
 @app.exception_handler(HTTPException)
