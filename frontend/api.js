@@ -125,6 +125,10 @@ export async function listAssets() {
   return Array.isArray(data?.assets) ? data.assets : [];
 }
 
+export async function deleteAsset(id) {
+  await request('/assets/' + encodeURIComponent(id), {method: 'DELETE', retries: 0});
+}
+
 export async function saveAsset(body) {
   const data = await request('/assets', {method: 'POST', body: JSON.stringify(body), retries: 0});
   if (!data?.id) throw new Error('Не удалось сохранить материал.');

@@ -1,4 +1,4 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, listAssets, saveAsset} from './api.js';
+import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, listAssets, saveAsset, deleteAsset} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -771,6 +771,25 @@ function renderPlanMessage(item) {
     for (const stage of plan.stages || []) answer.append(node('p', '', '· ' + stage));
     if (plan.frames?.before) answer.append(node('p', '', 'Было: ' + plan.frames.before));
     if (plan.frames?.after) answer.append(node('p', '', 'Стало: ' + plan.frames.after));
+    if (assets.length) {
+      answer.append(node('p', '', 'Референс'));
+      const refs = node('div', 'video-actions');
+      for (const asset of assets) {
+        const chip = button(asset.name, () => {
+          const selected = plan.scene?.assetId === asset.id;
+          plan.scene = selected ? {} : {
+            assetId: asset.id,
+            character: asset.kind === 'character' ? asset.name : '',
+            room: asset.kind === 'character' ? '' : asset.name,
+          };
+          saveChats();
+          renderThread();
+        });
+        chip.setAttribute('aria-pressed', String(plan.scene?.assetId === asset.id));
+        refs.append(chip);
+      }
+      answer.append(refs);
+    }
     const actions = node('div', 'video-actions');
     const go = button(item.running ? 'Запускаю…' : 'Делать', () => runPlan(item).catch(showGenerationError));
     go.disabled = Boolean(item.running);
@@ -1546,7 +1565,16 @@ async function refreshAssets() {
       refreshAssetSelection();
     });
     chip.dataset.id = String(asset.id);
-    list.append(chip);
+    const remove = button('Удалить', async () => {
+      try {
+        await deleteAsset(asset.id);
+        if (selectedAsset?.id === asset.id) selectedAsset = null;
+        await refreshAssets();
+      } catch (error) { announce(error.message); }
+    });
+    const row = node('div', 'video-actions');
+    row.append(chip, remove);
+    list.append(row);
   }
   if (!assets.length) list.append(node('p', '', 'Материалов пока нет'));
   refreshAssetSelection();

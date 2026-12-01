@@ -169,8 +169,14 @@ def ffmpeg_filter(stills: int) -> str:
     return ";".join(parts)
 
 
+def ffmpeg_binary() -> str:
+    """Static ffmpeg shipped by imageio-ffmpeg. Render's Python image has no system ffmpeg."""
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
 def ffmpeg_command(inputs: list[str], output: str, stills: int) -> list[str]:
-    command = ["ffmpeg", "-y"]
+    command = [ffmpeg_binary(), "-y"]
     for path in inputs:
         command.extend(["-i", path])
     command.extend([

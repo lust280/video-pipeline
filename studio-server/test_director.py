@@ -32,7 +32,15 @@ def test_film_quote_and_timeline():
     assert 30 <= timeline["total"] <= 40
     assert "setpts=1.15*PTS" in ffmpeg_filter(5)
     command = ffmpeg_command(["before.png", "c0.mp4", "c1.mp4", "c2.mp4", "c3.mp4", "after.png"], "out.mp4", 5)
-    assert command[0] == "ffmpeg"
+    from director import ffmpeg_binary
+    import os
+    import subprocess
+    binary = ffmpeg_binary()
+    assert os.path.isfile(binary)
+    assert command[0] == binary
+    version = subprocess.run([binary, "-version"], capture_output=True, text=True, timeout=20)
+    assert version.returncode == 0
+    assert "ffmpeg version" in version.stdout.lower()
     assert "-r" in command and "30" in command
     assert director_enabled() is False
     assert postprocess_available()["available"] is False

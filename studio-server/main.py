@@ -411,6 +411,21 @@ def api_asset_file(request: Request, asset_id: int) -> Response:
     return Response(content=bytes(row[1]), media_type=row[0])
 
 
+@app.delete("/api/assets/{asset_id}")
+def api_asset_delete(request: Request, asset_id: int) -> Response:
+    uid = require_user(request)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM assets WHERE id = %s AND user_id = %s RETURNING id",
+                (asset_id, uid),
+            )
+            deleted = cur.fetchone()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Материал не найден.")
+    return Response(status_code=204)
+
+
 def _director_deploy_message() -> str:
     return (
         "Под недоступен для проверки (GET /stills ответил 403). "
