@@ -384,9 +384,19 @@ def startup() -> None:
     asyncio.get_event_loop().create_task(_track_running_jobs())
 
 
+def _disk_usage_brief() -> dict[str, Any]:
+    try:
+        u = media_store.usage()
+        folder = media_store.media_dir()
+        used = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file()) if folder else 0
+        return {"jobs": u.get("jobs"), "mediaBytes": used, "diskTotalBytes": u.get("totalBytes"), "diskFreeBytes": u.get("freeBytes")}
+    except OSError:
+        return {"error": "unreadable"}
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled()}, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled(), **({"usage": _disk_usage_brief()} if media_store.enabled() else {})}, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
