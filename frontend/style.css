@@ -25,7 +25,7 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
-  margin: 0; max-width: 100%; overflow-x: hidden;
+  margin: 0; max-width: 100%; overflow-x: clip;
 }
 body { color: var(--ink); background: var(--bg); }
 h1, h2, p, ul { margin: 0; }
@@ -38,8 +38,8 @@ a { color: inherit; }
 [hidden], .icons { display: none !important; }
 svg { inline-size: 22px; block-size: 22px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
 
-.shell { display: flex; min-block-size: 100dvh; width: 100%; max-width: 100%; min-width: 0; overflow-x: hidden; }
-.main { display: flex; min-width: 0; max-width: 100%; flex: 1; flex-direction: column; min-block-size: 100dvh; overflow-x: hidden; }
+.shell { display: flex; min-block-size: 100dvh; width: 100%; max-width: 100%; min-width: 0; overflow-x: clip; }
+.main { display: flex; min-width: 0; max-width: 100%; flex: 1; flex-direction: column; min-block-size: 100dvh; overflow-x: clip; }
 .topbar {
   position: sticky; inset-block-start: 0; z-index: 3;
   background: var(--bg);
