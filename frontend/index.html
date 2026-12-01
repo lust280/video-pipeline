@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fafafa">
+  <title>Video Studio</title>
+  <link rel="icon" href="assets/mascot.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 8h16M4 16h12"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 6 10 6-10 6z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="var(--sidebar)"/><circle cx="15" cy="17" r="2" fill="var(--sidebar)"/></symbol>
+  </svg>
+  <div class="shell" id="shell">
+    <button class="scrim" id="scrim" type="button" aria-label="Закрыть меню" hidden></button>
+    <aside id="sidebar" aria-label="Боковое меню">
+      <div class="side-head">
+        <span class="side-brand">Video Studio</span>
+        <button class="icon-button mobile-close" id="close-menu" type="button" aria-label="Закрыть меню"><svg><use href="#i-close"/></svg></button>
+      </div>
+      <button id="new-chat" class="new-chat" type="button"><svg><use href="#i-plus"/></svg> Новый чат</button>
+      <div class="side-scroll">
+        <section>
+          <h2>Чаты</h2>
+          <ul id="chats"></ul>
+        </section>
+        <section>
+          <h2>Мои видео</h2>
+          <div class="gallery" id="gallery"></div>
+        </section>
+      </div>
+      <div class="side-footer">
+        <div class="profile"><span class="avatar" aria-hidden="true">Г</span><div><strong>Гость</strong><small>Баланс · —</small></div></div>
+        <button class="settings-button" id="settings-button" type="button"><svg aria-hidden="true"><use href="#i-settings"/></svg> Настройки</button>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-button" id="menu-button" aria-label="Меню" aria-controls="sidebar" aria-expanded="false" type="button"><svg><use href="#i-menu"/></svg></button>
+        <div class="brand"><img class="mascot" src="assets/mascot.svg" width="32" height="32" alt=""><span>Video Studio</span></div>
+        <span class="demo-label" title="Моковые данные">Демо</span>
+      </header>
+      <main class="feed" id="feed">
+        <section class="welcome" id="welcome" aria-labelledby="welcome-title">
+          <img class="mascot" src="assets/mascot.svg" width="96" height="96" alt="">
+          <h1 id="welcome-title">Что снимем сегодня?</h1>
+          <div class="examples" id="examples">
+            <button type="button">Ремонт кирпичной пекарни</button>
+            <button type="button">Пролёт над цветущим садом</button>
+            <button type="button">Жизнь ночного города</button>
+            <button type="button">Уютная кухня до и после</button>
+          </div>
+        </section>
+        <div id="thread" class="thread" role="log" aria-live="polite"></div>
+      </main>
+      <div class="composer-wrap">
+        <form class="composer" id="composer">
+          <div id="attachment" class="attachment" hidden>
+            <img id="attachment-thumb" alt=""><span id="attachment-name"></span>
+            <button class="icon-button" id="remove-attachment" type="button" aria-label="Убрать фото"><svg><use href="#i-close"/></svg></button>
+          </div>
+          <textarea id="prompt" aria-label="Описание видео" placeholder="Опиши видео, которое хочешь…" rows="2" maxlength="4000" required></textarea>
+          <div class="composer-actions">
+            <button class="icon-button" id="attach" type="button" title="Прикрепить фото" aria-label="Прикрепить фото"><svg><use href="#i-plus"/></svg></button>
+            <input id="photo" type="file" accept="image/*" hidden>
+            <div class="right-actions">
+              <button class="icon-button" id="mic" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"><svg><use href="#i-mic"/></svg></button>
+              <button class="send icon-button" id="send" type="submit" title="Отправить" aria-label="Отправить"><svg><use href="#i-arrow"/></svg></button>
+            </div>
+          </div>
+        </form>
+        <p id="notice" role="status" hidden></p>
+      </div>
+    </div>
+  </div>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form method="dialog">
+      <h2 id="settings-title">Настройки</h2>
+      <label for="theme">Тема</label>
+      <select id="theme"><option value="system">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
+      <button class="plain" value="close">Готово</button>
+    </form>
+  </dialog>
+  <dialog id="confirm-delete" aria-labelledby="delete-title">
+    <form method="dialog">
+      <h2 id="delete-title">Удалить видео?</h2>
+      <p>Оно исчезнет из библиотеки и чата.</p>
+      <div class="dialog-actions"><button class="plain" value="cancel" autofocus>Отмена</button><button class="solid" value="delete">Удалить</button></div>
+    </form>
+  </dialog>
+  <dialog class="viewer" id="viewer" aria-label="Просмотр на весь экран">
+    <button class="icon-button" id="close-viewer" type="button" aria-label="Закрыть просмотр"><svg><use href="#i-close"/></svg></button>
+    <div id="viewer-content"></div>
+  </dialog>
+</body>
+</html>
