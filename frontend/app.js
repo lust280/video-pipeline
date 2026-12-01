@@ -4,11 +4,20 @@ const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-demo-chats-v1';
 const THEME_KEY = 'video-studio-demo-theme';
 const DURATION_KEY = 'video-studio-duration';
+const MODE_KEY = 'video-studio-mode';
 const DURATIONS = [5, 10, 15, 30, 60];
+const PLACEHOLDER_VIDEO = 'Опиши видео, которое хочешь…';
+const PLACEHOLDER_TRANSFORM = 'Например: пустая прихожая → новогодняя';
 const GEN_STEPS = [
   {states: ['queued', 'scene'], label: 'Придумываю сцену'},
   {states: ['image'], label: 'Рисую первый кадр'},
   {states: ['video'], label: 'Оживляю видео'},
+  {states: ['finishing'], label: 'Финальная обработка'},
+];
+const GEN_STEPS_TRANSFORM = [
+  {states: ['queued', 'scene', 'image_before'], label: 'Рисую «было»'},
+  {states: ['image', 'image_after'], label: 'Рисую «стало»'},
+  {states: ['video', 'video_transform'], label: 'Собираю переход'},
   {states: ['finishing'], label: 'Финальная обработка'},
 ];
 const desktop = matchMedia('(min-width: 900px)');
@@ -21,6 +30,8 @@ let chatId = null, attachment = null, pending = false, removalId = null;
 let theme = read(THEME_KEY, 'system');
 let selectedSeconds = Number(read(DURATION_KEY, 5));
 if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
+let selectedMode = read(MODE_KEY, 'video');
+if (selectedMode !== 'transform') selectedMode = 'video';
 try { chatId = sessionStorage.getItem('video-studio-active-chat'); } catch {}
 
 function read(key, fallback) {
@@ -223,8 +234,12 @@ $('confirm-delete').onclose = async () => {
   } catch (error) { announce(error.message); }
 };
 
-function stepIndex(state) {
-  const i = GEN_STEPS.findIndex(step => step.states.includes(state));
+function stepsFor(status, fallbackMode) {
+  const mode = (status && status.mode) || fallbackMode || selectedMode || 'video';
+  return mode === 'transform' ? GEN_STEPS_TRANSFORM : GEN_STEPS;
+}
+function stepIndex(state, steps) {
+  const i = (steps || GEN_STEPS).findIndex(step => step.states.includes(state));
   return i < 0 ? 0 : i;
 }
 function formatEta(seconds) {
@@ -236,11 +251,16 @@ function formatEta(seconds) {
 }
 function fillGeneration(wrap, status) {
   const state = status?.state || 'queued';
-  const current = stepIndex(state);
+  const mode = status?.mode === 'transform' ? 'transform' : (wrap.dataset.mode || 'video');
+  const stepList = stepsFor(status, mode);
+  const current = stepIndex(state, stepList);
   wrap.dataset.id = wrap.dataset.id || '';
+  wrap.dataset.mode = mode;
   const steps = wrap.querySelector('.gen-steps') || wrap.appendChild(node('ol', 'gen-steps'));
-  if (!steps.children.length) {
-    for (const step of GEN_STEPS) {
+  if (!steps.children.length || wrap.dataset.stepsMode !== mode) {
+    steps.replaceChildren();
+    wrap.dataset.stepsMode = mode;
+    for (const step of stepList) {
       const row = node('li');
       const mark = node('span', 'gen-mark');
       row.append(mark, document.createTextNode(step.label));
@@ -332,7 +352,7 @@ function renderThread() {
     } else if (status?.error) {
       answer.append(node('p','',status.error));
     } else {
-      answer.append(generationCard(status || {state:'queued', message:'Придумываю сцену', progress:0}, item.id));
+      answer.append(generationCard(status || {state:'queued', message: item.mode === 'transform' ? 'Рисую «было»' : 'Придумываю сцену', progress:0, mode: item.mode}, item.id));
     }
     thread.append(user,answer);
   }
@@ -346,7 +366,7 @@ function statusFingerprint(status) {
 }
 async function track(id) {
   if (activeJobs.has(id) && activeJobs.get(id)._tracking) return;
-  const initial = activeJobs.get(id) || {state:'queued', message:'Придумываю сцену', progress:0};
+  const initial = activeJobs.get(id) || {state:'queued', message:'Придумываю сцену', progress:0, mode: selectedMode};
   initial._tracking = true;
   activeJobs.set(id, initial);
   renderThread();
@@ -378,14 +398,14 @@ async function track(id) {
     renderThread();
   }
 }
-async function send(prompt, seconds, image, target = chatId) {
-  const result = await generate(prompt, seconds, image);
+async function send(prompt, seconds, image, target = chatId, mode = selectedMode) {
+  const result = await generate(prompt, seconds, image, {mode});
   let chat = chats.find(row => row.id === target);
   if (!chat) {
     chat = {id:result.id,title:prompt,items:[]};
     chats.unshift(chat);
   }
-  chat.items.push({id:result.id,prompt,seconds,image});
+  chat.items.push({id:result.id,prompt,seconds,image,mode});
   saveChats();
   if (chatId === target) showChat(chat.id);
   else renderChats();
@@ -394,7 +414,7 @@ async function send(prompt, seconds, image, target = chatId) {
 function remake(item, extra = 0) {
   const seconds = Math.min(60, item.seconds + extra);
   announce(extra ? 'Запрошена длительность ' + seconds + ' с.' : '');
-  send(item.prompt, seconds, item.image).catch(error => announce(error.message));
+  send(item.prompt, seconds, item.image, chatId, item.mode || 'video').catch(error => announce(error.message));
 }
 $('composer').onsubmit = async event => {
   event.preventDefault();
@@ -444,6 +464,26 @@ function setDuration(seconds) {
     option.setAttribute('aria-checked', String(Number(option.dataset.seconds) === seconds));
   }
 }
+function setMode(mode) {
+  selectedMode = mode === 'transform' ? 'transform' : 'video';
+  write(MODE_KEY, selectedMode);
+  const chip = $('mode-chip');
+  if (selectedMode === 'transform') {
+    chip.hidden = false;
+    chip.textContent = 'Было → Стало';
+  } else {
+    chip.hidden = true;
+    chip.textContent = '';
+  }
+  for (const option of document.querySelectorAll('.mode-options [data-mode]')) {
+    option.setAttribute('aria-checked', String(option.dataset.mode === selectedMode));
+  }
+  const input = $('prompt');
+  if (input) {
+    input.placeholder = selectedMode === 'transform' ? PLACEHOLDER_TRANSFORM : PLACEHOLDER_VIDEO;
+    input.setAttribute('aria-label', selectedMode === 'transform' ? 'Описание превращения: было → стало' : 'Описание видео');
+  }
+}
 $('attach').onclick = event => {
   event.stopPropagation();
   setPlusMenu(!plusOpen());
@@ -453,10 +493,17 @@ $('menu-photo').onclick = () => {
   $('photo').click();
 };
 $('duration-chip').onclick = () => setPlusMenu(true);
+$('mode-chip').onclick = () => setPlusMenu(true);
 document.querySelector('.duration-options').onclick = event => {
   const option = event.target.closest('[data-seconds]');
   if (!option) return;
   setDuration(Number(option.dataset.seconds));
+  setPlusMenu(false);
+};
+document.querySelector('.mode-options').onclick = event => {
+  const option = event.target.closest('[data-mode]');
+  if (!option) return;
+  setMode(option.dataset.mode);
   setPlusMenu(false);
 };
 document.addEventListener('click', event => {
@@ -673,6 +720,7 @@ function setDurationChip() { setDuration(selectedSeconds); }
 
 async function initialize() {
   setDurationChip();
+  setMode(selectedMode);
   await refreshVideos();
   renderChats();
   renderThread();

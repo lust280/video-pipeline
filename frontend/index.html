@@ -74,13 +74,19 @@
           </div>
           <textarea id="prompt" aria-label="Описание видео" placeholder="Опиши видео, которое хочешь…" rows="2" maxlength="4000" required></textarea>
           <div class="composer-tools">
+            <button type="button" id="mode-chip" class="chip" hidden></button>
             <button type="button" id="duration-chip" class="chip" hidden></button>
           </div>
           <div class="composer-actions">
             <div class="plus-wrap">
-              <button class="icon-button" id="attach" type="button" title="Ещё" aria-label="Прикрепить фото или выбрать длину" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu"><svg><use href="#i-plus"/></svg></button>
+              <button class="icon-button" id="attach" type="button" title="Ещё" aria-label="Прикрепить фото, выбрать режим или длину" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu"><svg><use href="#i-plus"/></svg></button>
               <div id="plus-menu" class="plus-menu" role="menu" hidden>
                 <button type="button" role="menuitem" id="menu-photo"><svg><use href="#i-photo"/></svg> Прикрепить фото</button>
+                <p class="plus-label" id="mode-label">Режим</p>
+                <div class="mode-options" role="group" aria-labelledby="mode-label">
+                  <button type="button" role="menuitemradio" data-mode="video" aria-checked="true">Обычное видео</button>
+                  <button type="button" role="menuitemradio" data-mode="transform" aria-checked="false">Было → Стало</button>
+                </div>
                 <p class="plus-label" id="duration-label">Длина ролика</p>
                 <div class="duration-options" role="group" aria-labelledby="duration-label">
                   <button type="button" role="menuitemradio" data-seconds="5" aria-checked="true">5 с</button>

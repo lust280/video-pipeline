@@ -23,13 +23,18 @@ async function request(path, options = {}) {
   return data;
 }
 
-export async function generate(prompt, seconds = 5, image = null) {
+export async function generate(prompt, seconds = 5, image = null, options = {}) {
   const clean = String(prompt || '').trim();
   if (!clean && !image) throw new Error('Введи описание видео.');
   const duration = Math.max(5, Number(seconds) || 5);
+  const body = {prompt: clean, seconds: duration, image: image || null};
+  const mode = options.mode || options.Mode;
+  if (mode && mode !== 'video') body.mode = mode;
+  if (options.before) body.before = options.before;
+  if (options.after) body.after = options.after;
   const result = await request('/generate', {
     method: 'POST',
-    body: JSON.stringify({prompt: clean, seconds: duration, image: image || null}),
+    body: JSON.stringify(body),
   });
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
   return {id: result.id};
@@ -48,6 +53,7 @@ export async function getStatus(id) {
     part: Number(status.part) || 0,
     parts: Number(status.parts) || 0,
     partUrls: urls,
+    mode: status.mode === 'transform' ? 'transform' : 'video',
   };
 }
 

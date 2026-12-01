@@ -138,7 +138,7 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 
 
 .composer-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 6px; }
-.composer-tools:empty, .composer-tools:has([hidden]:only-child) { display: none; }
+.composer-tools:empty, .composer-tools:has([hidden]:only-child), .composer-tools:not(:has(:not([hidden]))) { display: none; }
 /* :has may miss; JS toggles hidden on the chip, keep tools visible only when a chip shows via JS class */
 .composer-tools.is-empty { display: none; }
 .chip { display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border-radius: 999px; background: var(--active); color: var(--ink); font-size: .78rem; font-weight: 600; }
@@ -157,6 +157,9 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .duration-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 0 4px 4px; }
 .duration-options button { justify-content: center; min-height: 38px; padding: 6px 0; background: var(--soft); font-size: .8rem; font-weight: 650; }
 .duration-options button[aria-checked=true] { background: var(--active); color: var(--ink); }
+.mode-options { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 0 4px 8px; }
+.mode-options button { justify-content: center; min-height: 38px; padding: 6px 8px; background: var(--soft); font-size: .78rem; font-weight: 650; }
+.mode-options button[aria-checked=true] { background: var(--active); color: var(--ink); }
 
 .waveform {
   flex: 1 1 auto;
