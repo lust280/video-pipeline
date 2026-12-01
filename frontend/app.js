@@ -1123,6 +1123,10 @@ async function retryItem(item, target = chatId) {
       })
     : await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video', onWaking: text => announce(text)});
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
+  if (Number.isFinite(result.credits)) {
+    session.credits = result.credits;
+    renderAccount();
+  }
   item.id = result.id;
   saveChats();
   if (previous) activeJobs.delete(previous);
