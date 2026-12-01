@@ -3,24 +3,64 @@ const API_BASE = String(
   'https://4x64rlqm554zsm-19123.proxy.runpod.net'
 ).replace(/\/$/, '');
 
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function retryDelay(attempt) {
+  return Math.min(8000, 500 * (2 ** attempt));
+}
+
+function isNetworkError(error) {
+  const message = String((error && error.message) || error || '');
+  return /failed to fetch|networkerror|load failed|err_network|err_connection|timeout|network request failed|aborted/i.test(message);
+}
+
 async function request(path, options = {}) {
-  const headers = {...options.headers};
-  if (options.body && !headers['Content-Type'] && !headers['content-type']) {
+  const retries = Number(options.retries || 0);
+  const retryOn404 = Boolean(options.retryOn404);
+  const {retries: _r, retryOn404: _r4, ...fetchOptions} = options;
+  const headers = {...(fetchOptions.headers || {})};
+  if (fetchOptions.body && !headers['Content-Type'] && !headers['content-type']) {
     headers['Content-Type'] = 'application/json';
   }
-  const response = await fetch(API_BASE + path, {...options, headers});
-  if (response.status === 204) return null;
-  const text = await response.text();
-  let data = null;
-  if (text) {
-    try { data = JSON.parse(text); }
-    catch { data = text; }
+  let lastError = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const response = await fetch(API_BASE + path, {...fetchOptions, headers});
+      if (response.status === 204) return null;
+      const text = await response.text();
+      let data = null;
+      if (text) {
+        try { data = JSON.parse(text); }
+        catch { data = text; }
+      }
+      if (!response.ok) {
+        const message = (data && (data.message || data.error)) || response.statusText || 'Ошибка запроса';
+        const error = new Error(message);
+        error.status = response.status;
+        error.data = data;
+        const retryable = response.status >= 500 || (response.status === 404 && retryOn404);
+        if (retryable && attempt < retries) {
+          await sleep(retryDelay(attempt));
+          lastError = error;
+          continue;
+        }
+        throw error;
+      }
+      return data;
+    } catch (error) {
+      lastError = error;
+      const status = error && error.status;
+      const retryable = (status && status >= 500) || (status === 404 && retryOn404) || (!status && isNetworkError(error));
+      if (retryable && attempt < retries) {
+        await sleep(retryDelay(attempt));
+        continue;
+      }
+      throw error;
+    }
   }
-  if (!response.ok) {
-    const message = (data && (data.message || data.error)) || response.statusText || 'Ошибка запроса';
-    throw new Error(message);
-  }
-  return data;
+  throw lastError || new Error('Ошибка запроса');
 }
 
 export async function generate(prompt, seconds = 5, image = null, options = {}) {
@@ -35,13 +75,17 @@ export async function generate(prompt, seconds = 5, image = null, options = {}) 
   const result = await request('/generate', {
     method: 'POST',
     body: JSON.stringify(body),
+    retries: 4,
   });
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
   return {id: result.id};
 }
 
-export async function getStatus(id) {
-  const status = await request('/status/' + encodeURIComponent(id));
+export async function getStatus(id, options = {}) {
+  const status = await request('/status/' + encodeURIComponent(id), {
+    retries: options.retries ?? 2,
+    retryOn404: Boolean(options.retryOn404),
+  });
   if (!status) throw new Error('Нет статуса задачи.');
   if (status.state === 'error') throw new Error(status.message || 'Ошибка генерации.');
   const urls = Array.isArray(status.partUrls) ? status.partUrls.filter(u => typeof u === 'string' && u) : [];

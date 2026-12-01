@@ -511,6 +511,9 @@ function renderThread() {
       answer.append(still);
     } else if (status?.error) {
       answer.append(node('p','',status.error));
+      const retry = button('Повторить', () => retryItem(item).catch(err => announce(err.message)), 'gen-retry');
+      retry.type = 'button';
+      answer.append(retry);
     } else {
       answer.append(generationCard(status || {state:'queued', message: item.mode === 'transform' ? 'Рисую «было»' : 'Придумываю сцену', progress:0, mode: item.mode}, item.id));
     }
@@ -524,6 +527,27 @@ function statusFingerprint(status) {
     status.part, status.parts, (status.partUrls || []).join('|'),
   ].join('\0');
 }
+const MIN_STEP_MS = 1500;
+const STALL_GRACE_MS = 5 * 60 * 1000;
+
+function isUnknownJobError(error) {
+  const status = error && error.status;
+  const message = String((error && error.message) || '');
+  return status === 404 || /неизвестн/i.test(message);
+}
+
+async function retryItem(item, target = chatId) {
+  if (!item) return;
+  announce('Отправляю ещё раз…');
+  const previous = item.id;
+  const result = await generate(item.prompt, item.seconds, item.image, {mode: item.mode || 'video'});
+  item.id = result.id;
+  saveChats();
+  if (previous) activeJobs.delete(previous);
+  renderThread();
+  track(result.id);
+}
+
 async function track(id) {
   if (activeJobs.has(id) && activeJobs.get(id)._tracking) return;
   const initial = activeJobs.get(id) || {state:'queued', message:'Придумываю сцену', progress:0, mode: selectedMode};
@@ -531,9 +555,23 @@ async function track(id) {
   activeJobs.set(id, initial);
   renderThread();
   let last = '';
+  let lastChange = Date.now();
+  let lastEta = Number(initial.eta_s) || 0;
+  let shownState = initial.state || 'queued';
+  let shownAt = Date.now();
+  const started = Date.now();
   try {
     for (;;) {
-      const status = await getStatus(id);
+      const age = Date.now() - started;
+      let status;
+      try {
+        status = await getStatus(id, {retries: age < 20000 ? 3 : 1, retryOn404: age < 15000});
+      } catch (error) {
+        if (isUnknownJobError(error)) {
+          throw new Error('Задача не найдена. Сервер мог перезапуститься — попробуй ещё раз.');
+        }
+        throw error;
+      }
       if (status.state === 'done') {
         const video = await getVideo(id);
         if (!video) throw new Error('Видео пока недоступно.');
@@ -542,19 +580,34 @@ async function track(id) {
         renderThread();
         return;
       }
+      const steps = stepsFor(status);
+      const incoming = stepIndex(status.state, steps);
+      const shown = stepIndex(shownState, steps);
+      if (incoming > shown && status.state !== 'done') {
+        const wait = MIN_STEP_MS - (Date.now() - shownAt);
+        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+      }
+      if (status.state !== shownState) {
+        shownState = status.state;
+        shownAt = Date.now();
+      }
       const mark = statusFingerprint(status);
       status._tracking = true;
       activeJobs.set(id, status);
       if (mark !== last) {
         last = mark;
+        lastChange = Date.now();
+        lastEta = Number(status.eta_s) || 0;
         const card = document.querySelector('.generation-card[data-id="' + CSS.escape(id) + '"]');
         if (card) fillGeneration(card, status);
         else renderThread();
+      } else if (Date.now() - lastChange > Math.max(STALL_GRACE_MS, lastEta * 1000 + STALL_GRACE_MS)) {
+        throw new Error('Генерация зависла. Попробуй ещё раз.');
       }
       await new Promise(resolve => setTimeout(resolve, 800));
     }
   } catch (error) {
-    activeJobs.set(id, {error:error.message});
+    activeJobs.set(id, {error: error.message || 'Ошибка генерации.'});
     renderThread();
   }
 }

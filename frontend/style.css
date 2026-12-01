@@ -248,6 +248,8 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .gen-bar { height: 6px; border-radius: 999px; background: var(--soft); overflow: hidden; }
 .gen-bar > i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
 .gen-eta { font-size: .8rem; color: var(--quiet); }
+.gen-retry { margin-top: 8px; background: var(--soft); border-radius: 10px; padding: 8px 12px; font-size: .9rem; }
+.gen-retry:hover { background: var(--active); }
 
 .viewer-bar {
   position: absolute; z-index: 2; inset: 0 0 auto;
