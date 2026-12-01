@@ -17,6 +17,7 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 6 10 6-10 6z" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="var(--sidebar)"/><circle cx="15" cy="17" r="2" fill="var(--sidebar)"/></symbol>
@@ -72,10 +73,6 @@
             <button class="icon-button" id="remove-attachment" type="button" aria-label="Убрать фото"><svg><use href="#i-close"/></svg></button>
           </div>
           <textarea id="prompt" aria-label="Описание видео" placeholder="Опиши видео, которое хочешь…" rows="2" maxlength="4000" required></textarea>
-          <div id="waveform" class="waveform" hidden>
-            <canvas id="waveform-canvas" width="640" height="40" aria-hidden="true"></canvas>
-            <span class="wave-label">Слушаю…</span>
-          </div>
           <div class="composer-tools">
             <button type="button" id="duration-chip" class="chip" hidden></button>
           </div>
@@ -93,6 +90,9 @@
                   <button type="button" role="menuitemradio" data-seconds="60" aria-checked="false">60 с</button>
                 </div>
               </div>
+            </div>
+            <div id="waveform" class="waveform" hidden>
+              <canvas id="waveform-canvas" aria-hidden="true"></canvas>
             </div>
             <input id="photo" type="file" accept="image/*" hidden>
             <div class="right-actions">

@@ -398,6 +398,7 @@ function remake(item, extra = 0) {
 }
 $('composer').onsubmit = async event => {
   event.preventDefault();
+  stopRecording();
   const prompt = $('prompt').value.trim();
   if (pending || !prompt) return;
   pending = true;
@@ -483,15 +484,44 @@ $('photo').onchange = async () => {
 };
 
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-let speech, recBase = '', wave = {raf:0, ctx:null, analyser:null, stream:null, audio:null};
+let speech, recBase = '', recording = false, stoppingRec = false;
+const wave = {raf:0, ctx:null, analyser:null, stream:null, audio:null, observer:null};
+function micIcon(name) {
+  const use = $('mic')?.querySelector('use');
+  if (use) use.setAttribute('href', '#i-' + name);
+}
+function setRecordingUI(on) {
+  $('composer')?.classList.toggle('is-recording', on);
+  const mic = $('mic');
+  if (!mic) return;
+  mic.setAttribute('aria-pressed', String(on));
+  mic.setAttribute('aria-label', on ? 'Остановить запись' : 'Голосовой ввод');
+  mic.title = on ? 'Остановить запись' : 'Голосовой ввод';
+  micIcon(on ? 'stop' : 'mic');
+}
 function resizeWaveform() {
   const canvas = $('waveform-canvas');
-  if (!canvas) return;
+  const box = $('waveform');
+  if (!canvas || !box || box.hidden) return;
   const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const width = Math.max(1, canvas.clientWidth || canvas.parentElement?.clientWidth || 320);
-  const height = 40;
-  canvas.width = Math.round(width * dpr);
-  canvas.height = Math.round(height * dpr);
+  const cssW = box.clientWidth;
+  const cssH = box.clientHeight || 40;
+  if (cssW < 1) return;
+  const nextW = Math.max(1, Math.round(cssW * dpr));
+  const nextH = Math.max(1, Math.round(cssH * dpr));
+  if (canvas.width !== nextW) canvas.width = nextW;
+  if (canvas.height !== nextH) canvas.height = nextH;
+  canvas.style.width = '100%';
+  canvas.style.height = cssH + 'px';
+}
+function observeWaveform() {
+  const box = $('waveform');
+  if (!box) return;
+  if (wave.observer) wave.observer.disconnect();
+  wave.observer = new ResizeObserver(() => resizeWaveform());
+  wave.observer.observe(box);
+  window.addEventListener('resize', resizeWaveform);
+  resizeWaveform();
 }
 function drawWaveform() {
   const canvas = $('waveform-canvas');
@@ -501,11 +531,13 @@ function drawWaveform() {
   const data = new Uint8Array(analyser.frequencyBinCount);
   const tick = () => {
     wave.raf = requestAnimationFrame(tick);
-    analyser.getByteFrequencyData(data);
+    if (!wave.analyser) return;
+    resizeWaveform();
+    wave.analyser.getByteFrequencyData(data);
     const {width, height} = canvas;
     ctx.clearRect(0, 0, width, height);
-    const bars = 24;
-    const gap = Math.max(2, width * 0.01);
+    const bars = Math.max(12, Math.min(32, Math.round(width / (10 * (window.devicePixelRatio || 1)))));
+    const gap = Math.max(2, width * 0.012);
     const barW = Math.max(2, (width - gap * (bars - 1)) / bars);
     const color = getComputedStyle(document.documentElement).getPropertyValue('--accent') || '#7c5cbf';
     ctx.fillStyle = color.trim() || '#7c5cbf';
@@ -514,7 +546,7 @@ function drawWaveform() {
       const h = Math.max(height * 0.12, sample * height * 0.92);
       const x = i * (barW + gap);
       const y = (height - h) / 2;
-      const r = Math.min(barW / 2, 4 * (width / 640));
+      const r = Math.min(barW / 2, 4 * (window.devicePixelRatio || 1));
       ctx.beginPath();
       if (ctx.roundRect) ctx.roundRect(x, y, barW, h, r);
       else ctx.rect(x, y, barW, h);
@@ -524,32 +556,73 @@ function drawWaveform() {
   tick();
 }
 async function startWaveform() {
-  stopWaveform();
-  $('waveform').hidden = false;
+  const box = $('waveform');
+  if (box) box.hidden = false;
+  observeWaveform();
+  await new Promise(resolve => requestAnimationFrame(resolve));
   resizeWaveform();
   try {
+    if (wave.stream) wave.stream.getTracks().forEach(track => track.stop());
     wave.stream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (wave.audio) { try { await wave.audio.close(); } catch {} }
     wave.audio = new AudioCtx();
     if (wave.audio.state === 'suspended') await wave.audio.resume();
     wave.analyser = wave.audio.createAnalyser();
     wave.analyser.fftSize = 128;
     wave.analyser.smoothingTimeConstant = 0.7;
     wave.audio.createMediaStreamSource(wave.stream).connect(wave.analyser);
+    if (wave.raf) cancelAnimationFrame(wave.raf);
     drawWaveform();
   } catch {
-    // Speech can continue without a live waveform if the mic graph is blocked.
+    // Layout still shows an empty bar if the audio graph is blocked.
   }
 }
 function stopWaveform() {
   cancelAnimationFrame(wave.raf);
   wave.raf = 0;
+  if (wave.observer) { try { wave.observer.disconnect(); } catch {} wave.observer = null; }
+  window.removeEventListener('resize', resizeWaveform);
   try { wave.stream?.getTracks().forEach(track => track.stop()); } catch {}
   try { wave.audio?.close(); } catch {}
   wave.stream = null;
   wave.audio = null;
   wave.analyser = null;
-  if ($('waveform')) $('waveform').hidden = true;
+  const box = $('waveform');
+  if (box) box.hidden = true;
+  const canvas = $('waveform-canvas');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+}
+async function startRecording() {
+  if (recording) return;
+  recording = true;
+  stoppingRec = false;
+  recBase = $('prompt').value.trim();
+  setRecordingUI(true);
+  announce('Слушаю…');
+  await startWaveform();
+  if (speech) {
+    try { speech.start(); } catch (error) {
+      // Already started, or the engine rejected a second start — keep the waveform.
+    }
+  }
+}
+function stopRecording() {
+  if (!recording && !wave.stream && !wave.audio && $('waveform')?.hidden !== false) {
+    setRecordingUI(false);
+    return;
+  }
+  stoppingRec = true;
+  recording = false;
+  try { speech?.stop(); } catch {}
+  try { speech?.abort(); } catch {}
+  stopWaveform();
+  setRecordingUI(false);
+  if ($('notice').textContent === 'Слушаю…') announce();
+  stoppingRec = false;
 }
 if (Speech) {
   speech = new Speech();
@@ -557,18 +630,19 @@ if (Speech) {
   speech.interimResults = true;
   speech.continuous = true;
   speech.onstart = () => {
-    recBase = $('prompt').value.trim();
-    $('mic').setAttribute('aria-pressed','true');
-    announce('Слушаю…');
-    startWaveform();
+    if (!recording) {
+      recording = true;
+      recBase = recBase || $('prompt').value.trim();
+      setRecordingUI(true);
+    }
   };
   speech.onend = () => {
-    $('mic').setAttribute('aria-pressed','false');
-    stopWaveform();
-    if ($('notice').textContent === 'Слушаю…') announce();
+    if (stoppingRec) return;
+    if (recording) stopRecording();
   };
-  speech.onerror = () => {
-    stopWaveform();
+  speech.onerror = event => {
+    if (stoppingRec || event?.error === 'aborted' || event?.error === 'no-speech') return;
+    if (recording) stopRecording();
     announce('Голосовой ввод недоступен. Проверь разрешение на микрофон.');
   };
   speech.onresult = event => {
@@ -582,12 +656,17 @@ if (Speech) {
     $('prompt').focus();
   };
 }
-$('mic').onclick = () => {
-  if (!speech) { announce('Этот браузер не поддерживает голосовой ввод.'); return; }
-  try {
-    if ($('mic').getAttribute('aria-pressed') === 'true') speech.stop();
-    else speech.start();
-  } catch { announce('Не удалось запустить микрофон.'); }
+$('mic').onclick = event => {
+  event.preventDefault();
+  event.stopPropagation();
+  if (recording || $('mic').getAttribute('aria-pressed') === 'true') {
+    stopRecording();
+    return;
+  }
+  startRecording().catch(() => {
+    stopRecording();
+    announce('Не удалось запустить микрофон.');
+  });
 };
 
 function setDurationChip() { setDuration(selectedSeconds); }
