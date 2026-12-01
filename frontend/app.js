@@ -674,19 +674,12 @@ async function insertPlan(idea, templateId) {
       room: selectedAsset.kind === 'character' ? '' : selectedAsset.name,
     };
   }
-  let targetId = chatId;
-  let chat = chats.find(row => row.id === targetId);
-  if (!chat) {
-    chat = {id: 'chat-' + Date.now().toString(36), title: (idea || 'План').slice(0, 80), items: []};
-    chats.unshift(chat);
-    targetId = chat.id;
-    chatId = targetId;
-    try { sessionStorage.setItem(userKey('video-studio-active-chat'), chat.id); } catch {}
-    saveChats();
-  }
+  const originId = chatId;
+  let chat = chats.find(row => row.id === originId);
+  const created = !chat;
+  if (!chat) chat = {id: 'chat-' + Date.now().toString(36), title: (idea || 'План').slice(0, 80), items: []};
   const plan = await createPlan(body);
-  chat = chats.find(row => row.id === targetId);
-  if (!chat) return null;
+  if (!created && !chats.includes(chat)) return null;
   if (!videoItems(chat).length) chat.title = plan.title;
   const item = {
     id: 'plan-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -695,13 +688,18 @@ async function insertPlan(idea, templateId) {
     plan,
   };
   chat.items.push(item);
+  if (created) chats.unshift(chat);
+  if (created && chatId === originId) {
+    chatId = chat.id;
+    try { sessionStorage.setItem(userKey('video-studio-active-chat'), chat.id); } catch {}
+  }
   if (!templateId) {
-    forgetDraft(targetId);
-    if (chatId === targetId && $('prompt').value.trim() === (idea || '')) $('prompt').value = '';
+    forgetDraft(chat.id);
+    if (chatId === chat.id && $('prompt').value.trim() === (idea || '')) $('prompt').value = '';
   }
   saveChats();
   renderChats();
-  if (chatId === targetId) renderThread();
+  if (chatId === chat.id) renderThread();
   return item;
 }
 async function runPlan(item) {
@@ -718,7 +716,8 @@ async function runPlan(item) {
       }
       throw Object.assign(new Error('Кадры режиссёра включатся после DIRECTOR_ENABLED=1 и /stills на поде.'), {status: 503});
     }
-    await send(plan.prompt, plan.seconds, attachment?.url || null, chatId, plan.mode === 'transform' ? 'transform' : 'video', null);
+    const targetId = chats.find(row => row.items.includes(item))?.id || chatId;
+    await send(plan.prompt, plan.seconds, attachment?.url || null, targetId, plan.mode === 'transform' ? 'transform' : 'video', null);
     item.done = true;
   } catch (error) {
     throw error;
