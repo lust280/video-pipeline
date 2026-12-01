@@ -767,6 +767,7 @@ function showGenerationError(error) {
     announce(error.message);
     return;
   }
+  announce();
   const {credits, requiredCredits} = error.data || {};
   if (Number.isFinite(credits)) {
     session.credits = credits;
@@ -792,9 +793,12 @@ function showGenerationError(error) {
     try {
       const url = await startCheckout(availablePack.id);
       saveDraft();
-      if (attachment) {
+      const checkoutState = {chatId};
+      if (attachment) checkoutState.attachment = attachment;
+      if (sourceItem?.id) checkoutState.sourceId = sourceItem.id;
+      if (checkoutState.attachment || checkoutState.sourceId) {
         try {
-          sessionStorage.setItem(userKey('video-studio-checkout-photo'), JSON.stringify({chatId, attachment}));
+          sessionStorage.setItem(userKey('video-studio-checkout-photo'), JSON.stringify(checkoutState));
         } catch { /* The current page still holds the attachment if storage is full. */ }
       }
       location.assign(url);
@@ -1241,7 +1245,13 @@ async function initialize() {
       const key = userKey('video-studio-checkout-photo');
       const saved = JSON.parse(sessionStorage.getItem(key));
       sessionStorage.removeItem(key);
-      if (saved?.chatId === chatId && saved.attachment) setAttachment(saved.attachment);
+      if (saved?.chatId === chatId) {
+        if (saved.attachment) setAttachment(saved.attachment);
+        if (saved.sourceId) {
+          const item = currentChat()?.items?.find(row => row.id === saved.sourceId);
+          if (item) selectSource(item);
+        }
+      }
     } catch { /* The browser may have cleared checkout state. */ }
   }
   if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
