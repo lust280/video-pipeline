@@ -124,10 +124,12 @@ aside {
   padding: 12px 18px max(18px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
 }
-.settings-button { display: inline-flex; align-items: center; gap: 5px; font-size: .8rem; min-height: 44px; padding: 4px 8px; border-radius: 10px; }
+.settings-button { display: inline-flex; align-items: center; gap: 5px; font-size: .8rem; min-height: 44px; padding: 4px 8px; border-radius: 10px; flex: 0 0 auto; }
 .settings-button:hover { background: var(--soft); }
-.profile { display: flex; gap: 10px; align-items: center; font-size: .86rem; }
-.profile small, .profile strong { display: block; }
+.profile { display: flex; gap: 10px; align-items: center; font-size: .86rem; flex: 1 1 auto; min-width: 0; }
+button.profile { margin: 0; padding: 4px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.profile-text { min-width: 0; display: grid; }
+.profile small, .profile strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profile small { color: var(--quiet); }
 .avatar { display: grid; place-items: center; width: 36px; aspect-ratio: 1; background: var(--soft); border-radius: 50%; font-weight: 650; }
 

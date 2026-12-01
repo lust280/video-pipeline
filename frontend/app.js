@@ -151,7 +151,9 @@ document.addEventListener('keydown', event => {
     $('menu-button').focus();
   }
 });
-$('settings-button').onclick = () => $('settings').showModal();
+function openAccount() { $('settings').showModal(); }
+$('settings-button').onclick = openAccount;
+$('side-profile').onclick = openAccount;
 $('clear-chats').onclick = () => {
   if (!chats.length) {
     announce('Чатов нет.');
@@ -1769,7 +1771,7 @@ function renderAccount() {
   renderSideProfile();
   $('sign-in').hidden = Boolean(user);
   $('composer-wrap').hidden = !user;
-  $('menu-button').hidden = !user;
+  $('menu-button').hidden = false;
   $('shell').classList.toggle('guest', !user);
   $('login-button').hidden = Boolean(user);
   $('account-user').hidden = !user;
@@ -1783,9 +1785,13 @@ function renderAccount() {
   const packs = $('credit-packs');
   const logoutButton = $('logout-button');
   const settingsLogin = $('settings-login');
+  const registerLink = $('settings-register');
+  const switchAccount = $('switch-account');
   if (user) {
     status.textContent = (user.name || user.email || 'Аккаунт') + ' · ' + creditsLabel(session.credits, session.unlimited) + (session.unlimited ? '. Генерация без списания кредитов.' : '. 1 кредит = 5 секунд (10 с = 2, 30 с = 6, минута = 12). Режим «было → стало» по той же цене.');
     settingsLogin.hidden = true;
+    if (registerLink) registerLink.hidden = true;
+    if (switchAccount) switchAccount.hidden = false;
     logoutButton.hidden = false;
     const ownerLink = $('owner-costs-link');
     if (ownerLink) ownerLink.hidden = !Boolean(session.unlimited || (user && user.owner));
@@ -1807,6 +1813,8 @@ function renderAccount() {
   } else {
     status.textContent = 'Чтобы создавать видео, войди через Google.';
     settingsLogin.hidden = false;
+    if (registerLink) registerLink.hidden = false;
+    if (switchAccount) switchAccount.hidden = true;
     logoutButton.hidden = true;
     packs.hidden = true;
     packs.replaceChildren();
@@ -1863,7 +1871,7 @@ $('logout-button').onclick = async () => {
     location.assign('/');
   } catch (error) { announce(error.message); }
 };
-$('account-user').onclick = () => $('settings').showModal();
+$('account-user').onclick = openAccount;
 
 async function initialize() {
   setDurationChip();

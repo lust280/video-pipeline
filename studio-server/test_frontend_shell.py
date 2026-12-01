@@ -20,7 +20,10 @@ def test_index_is_revalidated_and_assets_carry_the_build(monkeypatch):
     assert res.headers["cache-control"] == "no-cache, must-revalidate"
     assert 'src="app.js?v=abcdef12"' in res.text
     assert 'href="style.css?v=abcdef12"' in res.text
-    assert 'id="side-name"' in res.text and 'id="side-balance"' in res.text
+    assert 'id="side-profile"' in res.text and 'id="side-name"' in res.text
+    assert 'Войти через Google' in res.text and 'Регистрация' in res.text
+    assert 'Сменить аккаунт' in res.text and '>Выйти<' in res.text
+    assert 'id="settings-button"' in res.text
 
 
 def test_app_js_imports_api_with_the_build_and_is_never_cached(monkeypatch):
@@ -33,6 +36,9 @@ def test_app_js_imports_api_with_the_build_and_is_never_cached(monkeypatch):
     assert "function renderSideProfile" in res.text
     assert "Баланс · Безлимит" in res.text
     assert "name.textContent = 'Гость'" in res.text
+    assert "$('side-profile').onclick = openAccount" in res.text
+    assert "switchAccount.hidden = false" in res.text
+    assert "logoutButton.hidden = false" in res.text
     assert res.headers["content-type"].startswith("text/javascript")
 
 
