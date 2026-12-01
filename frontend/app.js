@@ -719,6 +719,7 @@ async function track(id) {
   const started = Date.now();
   let lastChange = started;
   let last = '';
+  let doneMisses = 0;
   let status = {state: 'connecting', mode: item?.mode, _tracking: true};
   activeJobs.set(id, status);
   renderThread();
@@ -740,9 +741,27 @@ async function track(id) {
         }
         if (next.state === 'done') {
           update({connectionMessage: 'Загружаю готовое видео…'});
-          const video = await getVideo(id);
+          let video;
+          try {
+            video = await getVideo(id);
+          } catch (error) {
+            if (error.status === 401 || isUnknownJobError(error)) throw error;
+            doneMisses += 1;
+            if (doneMisses >= 5) {
+              throw Object.assign(new Error(error.message || 'Готовое видео пока недоступно.'), {terminal: true});
+            }
+            update({connectionMessage: 'Связь с генератором прервалась. Проверяю снова…'});
+            await new Promise(resolve => setTimeout(resolve, 4000));
+            continue;
+          }
           if (!activeJobs.has(id)) return;
-          if (!video?.url) throw new Error('Готовое видео пока недоступно.');
+          if (!video?.url) {
+            doneMisses += 1;
+            if (doneMisses >= 5) throw Object.assign(new Error('Готовое видео пока недоступно.'), {terminal: true});
+            update({connectionMessage: 'Готовое видео ещё не появилось. Проверяю снова…'});
+            await new Promise(resolve => setTimeout(resolve, 4000));
+            continue;
+          }
           videos.set(id, {...video, id});
           activeJobs.delete(id);
           renderGallery();
