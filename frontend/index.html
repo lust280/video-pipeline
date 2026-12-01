@@ -112,18 +112,20 @@
           <textarea id="prompt" aria-label="Описание видео" placeholder="Опиши видео, которое хочешь…" rows="2" maxlength="4000" required></textarea>
           <div class="composer-actions">
             <div class="plus-wrap">
-              <button class="icon-button" id="attach" type="button" title="Ещё" aria-label="Шаблоны и режим" aria-haspopup="dialog" aria-expanded="false" aria-controls="plus-menu"><svg><use href="#i-plus"/></svg></button>
+              <button class="icon-button" id="attach" type="button" title="Дополнительно" aria-label="Дополнительные режимы и шаблоны" aria-haspopup="dialog" aria-expanded="false" aria-controls="plus-menu"><svg><use href="#i-more"/></svg></button>
             </div>
-            <button type="button" id="tune-pill" class="chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="tune-sheet">План · 5 с</button>
+            <button type="button" id="attach-photo" class="icon-button" aria-label="Прикрепить фото" title="Прикрепить фото"><svg><use href="#i-photo"/></svg></button>
+            <button type="button" id="tune-pill" class="chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="tune-sheet">5 с</button>
             <div id="waveform" class="waveform" hidden>
               <canvas id="waveform-canvas" aria-hidden="true"></canvas>
             </div>
             <input id="photo" type="file" accept="image/*" hidden>
             <div class="right-actions">
               <button class="icon-button" id="mic" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"><svg><use href="#i-mic"/></svg></button>
-              <button class="send icon-button" id="send" type="submit" title="Отправить" aria-label="Отправить"><svg><use href="#i-arrow"/></svg></button>
+              <button class="send" id="send" type="submit">Создать</button>
             </div>
           </div>
+          <p id="composer-price" class="composer-price"></p>
         </form>
         <p id="notice" role="status" hidden></p>
       </div>

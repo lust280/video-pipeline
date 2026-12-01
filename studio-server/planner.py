@@ -182,7 +182,7 @@ def template_plan(template_id: str, idea: str = "") -> dict[str, Any] | None:
         return None
     prompt = template["prompt"]
     if idea.strip():
-        prompt = prompt + " Пожелание: " + idea.strip()[:500]
+        prompt = (idea.strip() + "\n\nРекомендации по съёмке, если подходят к запросу: " + prompt)[:4000]
     return _plan(
         title=template["title"],
         seconds=template["seconds"],

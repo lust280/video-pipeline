@@ -374,6 +374,7 @@ function renderSource() {
 
 function selectSource(item) {
   sourceItem = item;
+  updateTunePill();
   renderSource();
 }
 
@@ -990,6 +991,7 @@ async function insertPlan(idea, templateId) {
     };
   }
   const originId = chatId;
+  const photo = attachment?.url || null;
   let chat = chats.find(row => row.id === originId);
   const created = !chat;
   if (!chat) chat = {id: 'chat-' + Date.now().toString(36), title: (idea || 'План').slice(0, 80), items: []};
@@ -1000,6 +1002,7 @@ async function insertPlan(idea, templateId) {
     id: 'plan-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     kind: 'plan',
     prompt: idea || plan.title,
+    ...(photo && {image: photo}),
     plan,
   };
   chat.items.push(item);
@@ -1009,7 +1012,11 @@ async function insertPlan(idea, templateId) {
     try { sessionStorage.setItem(userKey('video-studio-active-chat'), chat.id); } catch {}
   }
   if (!templateId) {
-    forgetDraft(chat.id);
+    const key = originId || 'new';
+    if ((drafts[key] || '').trim() === (idea || '')) {
+      delete drafts[key];
+      forgetDraft(originId);
+    }
     if (chatId === chat.id && $('prompt').value.trim() === (idea || '')) $('prompt').value = '';
   }
   saveChats();
@@ -1019,7 +1026,7 @@ async function insertPlan(idea, templateId) {
 }
 async function runPlan(item) {
   const plan = item?.plan;
-  if (!plan?.prompt || item.running) return;
+  if (!plan?.prompt || item.running || item.done) return;
   item.running = true;
   saveChats();
   renderThread();
@@ -1047,7 +1054,7 @@ async function runPlan(item) {
       item.done = true;
       return;
     }
-    let image = attachment?.url || null;
+    let image = item.image || null;
     if (!image && plan.scene?.assetId) {
       const file = await fetch('/api/assets/' + encodeURIComponent(plan.scene.assetId), {credentials: 'include'});
       if (file.ok) {
@@ -1142,8 +1149,8 @@ function renderPlanMessage(item) {
       answer.append(refs);
     }
     const actions = node('div', 'video-actions');
-    const go = button(item.running ? 'Запускаю…' : 'Делать', () => runPlan(item).catch(showGenerationError));
-    go.disabled = Boolean(item.running);
+    const go = button(item.running ? 'Запускаю…' : item.done ? 'Запущено' : plan.pipeline === 'director' ? 'Создать кадры' : 'Создать видео', () => runPlan(item).catch(showGenerationError));
+    go.disabled = Boolean(item.running || item.done);
     const edit = button('Изменить план', () => {
       item.editing = true;
       renderThread();
@@ -1155,7 +1162,7 @@ function renderPlanMessage(item) {
   }
   return [user, answer];
 }
-let autonomy = read(AUTONOMY_KEY, 'plan') === 'now' ? 'now' : 'plan';
+let autonomy = read(AUTONOMY_KEY, 'now') === 'now' ? 'now' : 'plan';
 let filmMode = read('video-studio-film', 'clip') === 'director' ? 'director' : 'clip';
 let selectedAsset = null;
 let assets = [];
@@ -1165,6 +1172,7 @@ function setFilmMode(next) {
   const on = filmMode === 'director';
   $('menu-director')?.setAttribute('aria-checked', String(on));
   $('burger-director')?.setAttribute('aria-pressed', String(on));
+  updateTunePill();
 }
 function setAutonomy(next) {
   autonomy = next === 'now' ? 'now' : 'plan';
@@ -1176,7 +1184,14 @@ function setAutonomy(next) {
 function updateTunePill() {
   const pill = $('tune-pill');
   if (!pill) return;
-  pill.textContent = (autonomy === 'now' ? 'Сразу' : 'План') + ' · ' + selectedSeconds + ' с';
+  const showPlan = !sourceItem && (autonomy === 'plan' || filmMode === 'director');
+  pill.textContent = selectedSeconds + ' с';
+  $('send').textContent = showPlan ? 'План' : 'Создать';
+  $('send').setAttribute('aria-label', showPlan ? 'Составить план' : 'Создать видео');
+  $('composer-price').textContent = filmMode === 'director' && !sourceItem
+    ? 'Цена после плана'
+    : session.unlimited ? 'Без списания кредитов'
+    : (showPlan ? 'План бесплатно · Видео от ' : 'Видео · ') + creditsLabel(creditsForSeconds(selectedSeconds));
 }
 function mountPlanTemplates(container) {
   if (!container) return;
@@ -1499,17 +1514,22 @@ $('composer').onsubmit = async event => {
   stopRecording();
   const prompt = $('prompt').value.trim();
   if (pending || !prompt) return;
+  const quotedCredits = creditsForSeconds(selectedSeconds);
+  const autoStart = autonomy === 'now' && filmMode !== 'director';
   saveDraft();
   pending = true;
   $('send').disabled = true;
   announce();
   try {
     if (sourceItem) {
-      await send(prompt, selectedSeconds, attachment?.url || sourceItem.image || null, chatId, selectedMode, sourceItem);
+      await send(prompt, selectedSeconds, attachment?.url || sourceItem.image || null, chatId, selectedMode, sourceItem, {secondsLocked: true});
       selectSource(null);
     } else {
       const item = await insertPlan(prompt);
-      if (item && autonomy === 'now') await runPlan(item);
+      if (item && autoStart && item.plan.pipeline !== 'director') {
+        if (creditsForSeconds(item.plan.seconds) <= quotedCredits || session.unlimited) await runPlan(item);
+        else announce('План длиннее выбранной длительности. Проверь цену перед запуском.');
+      }
     }
 
   } catch (error) { showGenerationError(error); }
@@ -1596,6 +1616,7 @@ $('attach').onclick = event => {
   event.stopPropagation();
   setPlusMenu(!plusOpen());
 };
+$('attach-photo').onclick = () => $('photo').click();
 $('menu-photo').onclick = () => {
   setPlusMenu(false);
   $('photo').click();
@@ -1932,6 +1953,7 @@ function renderSideProfile() {
   balance.textContent = session.unlimited ? 'Баланс · Безлимит' : 'Баланс · ' + creditsLabel(session.credits, false);
 }
 function renderAccount() {
+  updateTunePill();
   const user = session.user;
   renderSideProfile();
   $('sign-in').hidden = Boolean(user);

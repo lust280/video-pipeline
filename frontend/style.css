@@ -435,3 +435,6 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
   padding: 10px 12px 10px 16px; border-radius: 16px; background: var(--ink); color: var(--bg); font-size: .9rem;
 }
 .update-reload { padding: 8px 14px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 650; }
+
+#send { min-height: 44px; padding-inline: 12px; border-radius: 12px; font-size: .88rem; font-weight: 650; }
+.composer-price { color: var(--quiet); text-align: right; font-size: .78rem; margin-top: 4px; }

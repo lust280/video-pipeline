@@ -169,3 +169,12 @@ def test_plan_follows_timed_prompt_even_when_ui_asked_for_30(monkeypatch):
     plan = asyncio.run(create_plan(idea=TIMED_PROMPT, seconds=30))
     assert plan["seconds"] == 35
     assert plan["clips"] == plan["credits"] == credit_cost(35) == 7
+
+
+def test_matched_template_keeps_final_camera_instruction():
+    from planner import template_plan_for_idea
+
+    idea = "Восстанови фасад дома. " + "Сохраняй окна и крыши соседей. " * 24 + "В конце облети готовый дом дроном."
+    plan = template_plan_for_idea(idea)
+    assert plan["template"] == "facade"
+    assert plan["prompt"].startswith(idea)
