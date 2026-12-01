@@ -1,4 +1,4 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo} from './api.js';
+import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-demo-chats-v1';
@@ -31,6 +31,7 @@ let theme = read(THEME_KEY, 'system');
 let selectedSeconds = Number(read(DURATION_KEY, 5));
 if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
 let selectedMode = read(MODE_KEY, 'video');
+let session = {user: null, credits: 0, unlimited: false, packs: []};
 if (selectedMode !== 'transform') selectedMode = 'video';
 try { chatId = sessionStorage.getItem('video-studio-active-chat'); } catch {}
 
@@ -931,9 +932,89 @@ $('mic').onclick = event => {
 
 function setDurationChip() { setDuration(selectedSeconds); }
 
+
+function creditsLabel(count, unlimited) {
+  if (unlimited) return 'безлимит';
+  const value = Number(count) || 0;
+  const abs = Math.abs(value) % 100;
+  const last = abs % 10;
+  let word = 'кредитов';
+  if (abs > 10 && abs < 20) word = 'кредитов';
+  else if (last === 1) word = 'кредит';
+  else if (last >= 2 && last <= 4) word = 'кредита';
+  return value + ' ' + word;
+}
+function renderAccount() {
+  const user = session.user;
+  $('login-button').hidden = Boolean(user);
+  $('account-user').hidden = !user;
+  if (user) {
+    $('credits').textContent = creditsLabel(session.credits, session.unlimited);
+    const avatar = $('account-avatar');
+    avatar.src = user.picture || 'assets/icon-192.png';
+    avatar.alt = user.name || user.email || 'Аккаунт';
+  }
+  const status = $('account-status');
+  const packs = $('credit-packs');
+  const logoutButton = $('logout-button');
+  const settingsLogin = $('settings-login');
+  if (user) {
+    status.textContent = (user.name || user.email || 'Аккаунт') + ' · ' + creditsLabel(session.credits, session.unlimited) + (session.unlimited ? '. Генерация без списания кредитов.' : '. 1 кредит = 5 секунд (10 с = 2, 30 с = 6, минута = 12). Режим «было → стало» по той же цене.');
+    settingsLogin.hidden = true;
+    logoutButton.hidden = false;
+    const ownerLink = $('owner-costs-link');
+    if (ownerLink) ownerLink.hidden = !Boolean(session.unlimited || (user && user.owner));
+    packs.hidden = Boolean(session.unlimited);
+    packs.replaceChildren();
+    if (!session.unlimited) for (const pack of session.packs || []) {
+      const label = pack.name + ' — ' + (pack.amount / 100).toFixed(2) + ' ' + String(pack.currency || 'usd').toUpperCase();
+      const button = node('button', 'plain', label);
+      button.type = 'button';
+      button.disabled = !pack.available;
+      button.onclick = async () => {
+        try {
+          const url = await startCheckout(pack.id);
+          location.href = url;
+        } catch (error) { announce(error.message); }
+      };
+      packs.append(button);
+    }
+  } else {
+    status.textContent = 'Чтобы создавать видео, войди через Google.';
+    settingsLogin.hidden = false;
+    logoutButton.hidden = true;
+    packs.hidden = true;
+    packs.replaceChildren();
+    const ownerLink = $('owner-costs-link');
+    if (ownerLink) ownerLink.hidden = true;
+  }
+}
+async function refreshSession() {
+  try {
+    const data = await getMe();
+    session = {user: data.user || null, credits: data.credits || 0, unlimited: Boolean(data.unlimited || (data.user && data.user.unlimited)), packs: data.packs || []};
+  } catch {
+    session = {user: null, credits: 0, unlimited: false, packs: []};
+  }
+  renderAccount();
+}
+$('logout-button').onclick = async () => {
+  try {
+    await logout();
+    session = {user: null, credits: 0, unlimited: false, packs: session.packs || []};
+    renderAccount();
+    await refreshVideos();
+    announce('Ты вышел из аккаунта.');
+  } catch (error) { announce(error.message); }
+};
+$('account-user').onclick = () => $('settings').showModal();
+
 async function initialize() {
   setDurationChip();
   setMode(selectedMode);
+  await refreshSession();
+  if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
+  if (new URLSearchParams(location.search).get('credits') === 'cancel') announce('Оплата отменена.');
   await refreshVideos();
   renderChats();
   renderThread();
