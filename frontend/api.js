@@ -135,6 +135,10 @@ export async function saveAsset(body) {
   return data;
 }
 
+export async function requestDirectorStill(body) {
+  return request('/director/stills', {method: 'POST', body: JSON.stringify(body), retries: 0});
+}
+
 export async function directorStatus() {
   const data = await request('/director', {retries: 0});
   return data || {available: false, deploy: 'Режим режиссёра выключен.'};

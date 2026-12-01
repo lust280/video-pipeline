@@ -1,4 +1,4 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, listAssets, saveAsset, deleteAsset} from './api.js';
+import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -710,15 +710,39 @@ async function runPlan(item) {
   saveChats();
   renderThread();
   try {
+    const targetId = chats.find(row => row.items.includes(item))?.id || chatId;
     if (plan.pipeline === 'director') {
       const status = await directorStatus();
       if (!status.available) {
         throw Object.assign(new Error(status.deploy || 'Режим режиссёра выключен.'), {status: 503});
       }
-      throw Object.assign(new Error('Кадры режиссёра включатся после DIRECTOR_ENABLED=1 и /stills на поде.'), {status: 503});
+      const seed = plan.seed || Math.floor(Math.random() * 1e9);
+      plan.seed = seed;
+      let previousUrl = null;
+      const count = plan.stills || (plan.film && plan.film.stills) || 4;
+      for (let index = 0; index < count; index++) {
+        const result = await requestDirectorStill({plan, seed, index, previousUrl});
+        previousUrl = result?.pod?.url || null;
+      }
+      item.done = true;
+      return;
     }
-    const targetId = chats.find(row => row.items.includes(item))?.id || chatId;
-    await send(plan.prompt, plan.seconds, attachment?.url || null, targetId, plan.mode === 'transform' ? 'transform' : 'video', null);
+    let image = attachment?.url || null;
+    if (!image && plan.scene?.assetId) {
+      const file = await fetch('/api/assets/' + encodeURIComponent(plan.scene.assetId), {credentials: 'include'});
+      if (file.ok) {
+        const blob = await file.blob();
+        image = await new Promise(resolve => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(blob);
+        });
+      }
+    }
+    let prompt = plan.prompt;
+    if (plan.scene?.character) prompt += '\nПерсонаж: ' + plan.scene.character;
+    if (plan.scene?.room) prompt += '\nКомната: ' + plan.scene.room;
+    await send(prompt, plan.seconds, image, targetId, plan.mode === 'transform' ? 'transform' : 'video', null);
     item.done = true;
   } catch (error) {
     throw error;
@@ -1578,6 +1602,7 @@ async function refreshAssets() {
   }
   if (!assets.length) list.append(node('p', '', 'Материалов пока нет'));
   refreshAssetSelection();
+  renderThread();
 }
 function refreshAssetSelection() {
   for (const chip of document.querySelectorAll('#asset-list button')) {

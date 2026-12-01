@@ -454,12 +454,53 @@ async def api_director_still(request: Request) -> Any:
     if index < 0 or index >= len(prompts):
         raise HTTPException(status_code=400, detail="Нет такого кадра.")
     shot = prompts[index]
-    reference = body.get("reference")
+    from director import allowed_still_reference
+    reference = None
+    scene = (body.get("plan") or {}).get("scene") if isinstance((body.get("plan") or {}).get("scene"), dict) else {}
+    if index == 0 and scene.get("assetId"):
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT content_type, data FROM assets WHERE id = %s AND user_id = %s",
+                    (int(scene["assetId"]), uid),
+                )
+                row = cur.fetchone()
+        if row:
+            import base64
+            reference = "data:" + row[0] + ";base64," + base64.b64encode(bytes(row[1])).decode()
+    elif index > 0:
+        reference = allowed_still_reference(body.get("previousUrl"), POD_API_BASE)
+    cost = 1
+    with connect(transactional=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT credits, email FROM users WHERE id = %s FOR UPDATE", (uid,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=401, detail="Войди через Google, чтобы продолжить.")
+            credits, email = row
+            if not is_free_email(email):
+                if credits < cost:
+                    return JSONResponse(status_code=402, content={
+                        "message": f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
+                        "credits": credits,
+                        "requiredCredits": cost,
+                    })
+                cur.execute("UPDATE users SET credits = credits - %s WHERE id = %s", (cost, uid))
+                cur.execute(
+                    "INSERT INTO credit_ledger (user_id, delta, reason) VALUES (%s, %s, %s)",
+                    (uid, -cost, "director_still"),
+                )
+            else:
+                cost = 0
     try:
         res = await pod_request("POST", "/stills", json={**shot, "reference": reference})
     except httpx.HTTPError:
+        if cost:
+            _refund(uid, cost, "director_still_refund")
         raise HTTPException(status_code=502, detail="Под не принял /stills.")
     if res.status_code >= 400:
+        if cost:
+            _refund(uid, cost, "director_still_refund")
         raise HTTPException(status_code=502, detail="На поде нет рабочего /stills. Смотри studio-server/pod/stills_endpoint.py.")
     return {"shot": shot, "pod": res.json()}
 

@@ -121,6 +121,17 @@ def scene_lock(plan: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def allowed_still_reference(url: str | None, pod_base: str) -> str | None:
+    """Only a still URL we got back from this pod. Client-supplied hosts are dropped."""
+    if not url or not pod_base:
+        return None
+    prefix = pod_base.rstrip("/") + "/"
+    text = str(url).strip()
+    if text.startswith(prefix):
+        return text
+    return None
+
+
 def scene_prompts(plan: dict[str, Any], seed: int) -> list[dict[str, Any]]:
     """One locked scene. Still 0 has no reference; each later still points at the previous index."""
     frames = still_count(plan.get("stages"))

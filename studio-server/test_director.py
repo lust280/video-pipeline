@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 import main
 from director import (
     CLIP_USD,
+    allowed_still_reference,
     apply_director,
     postprocess_available,
     assembly_timeline,
@@ -89,3 +90,5 @@ def test_director_still_stays_off_without_flag(monkeypatch):
     assert status.json()["quote"]["credits"] == 9
     denied = client.post("/api/director/stills", json={"plan": {"stages": ["a", "b", "c", "d"]}, "seed": 7})
     assert denied.status_code == 503
+    assert allowed_still_reference("http://evil.test/still.png", "https://pod.example") is None
+    assert allowed_still_reference("https://pod.example/media/a.png", "https://pod.example") == "https://pod.example/media/a.png"
