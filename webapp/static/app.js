@@ -286,6 +286,9 @@
   api("/api/config").then((config) => {
     backends = config.backends;
     seedvrAvailable = config.seedvr === true;
+    const fixedResolution = $("fixed-resolution");
+    fixedResolution.querySelector('[value="2160"]').disabled = config.fixed_seedvr_max_width === 1080;
+    if (fixedResolution.selectedOptions[0].disabled) fixedResolution.value = "1080";
     $("seedvr-options").hidden = !seedvrAvailable || !displayedJob;
     updateMode();
   }).catch(() => {});

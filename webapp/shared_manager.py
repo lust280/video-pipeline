@@ -195,7 +195,7 @@ class SharedJobManager(JobManager):
                 log.exception("Video job %s failed", job.id)
         job.finished = time.time()
         worker.finish(job.id, job.state, asdict(job), video_key)
-        if job.backend != "seedvr" or job.state == DONE:
+        if job.state == DONE or (job.backend != "seedvr" and not manifest.get("finish_width")):
             shutil.rmtree(folder, ignore_errors=True)
 
 

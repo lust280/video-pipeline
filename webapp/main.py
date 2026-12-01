@@ -178,12 +178,17 @@ def seedvr_enabled(settings):
             and (settings.comfy_url_ok() or settings.vast_key_ok()))
 
 
+def fixed_seedvr_max_width():
+    return 1080 if os.environ.get("SEEDVR_MAX_WIDTH") == "1080" else 2160
+
+
 @app.get("/api/config")
 def api_config():
     s = get_settings()
     vast_err = check_config(s)
     return {
         "seedvr": seedvr_enabled(s),
+        "fixed_seedvr_max_width": fixed_seedvr_max_width(),
         "backends": {
             "preview": {"available": True, "description": "CPU storyboard render (ffmpeg), no keys needed"},
             "vast": {
@@ -244,6 +249,8 @@ def api_create_fixed_camera_job(req: FixedCameraRequest):
         raise HTTPException(503, "Fixed-camera jobs require the shared video worker.")
     if req.width and not seedvr_enabled(get_settings()):
         raise HTTPException(503, "SeedVR2 requires a provisioned ComfyUI worker.")
+    if req.width and req.width > fixed_seedvr_max_width():
+        raise HTTPException(400, "The configured SeedVR2 worker currently supports Full HD.")
     return jobs.create_fixed_camera(req.brief, req.actions, req.frames, req.width).public()
 
 
