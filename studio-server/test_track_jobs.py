@@ -60,3 +60,23 @@ def test_status_waits_for_the_mp4_before_reporting_done(monkeypatch):
     assert client.get("/api/status/job").json()["state"] == "finishing"
     assert client.get("/api/video/job").json() is None
     assert writes == []
+
+
+def test_status_reports_done_when_the_file_is_already_stored(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "require_user", lambda request: 7)
+    monkeypatch.setattr(main, "_load_video", lambda *args: {"mode": "video", "state": "done", "url": "/api/media/job/video"})
+    updates = []
+    monkeypatch.setattr(main, "_update_video_from_status", lambda *args: updates.append(args))
+    monkeypatch.setattr(main, "_save_pod_video", lambda *args: None)
+    monkeypatch.setattr(main, "_schedule_archive", lambda *args, **kwargs: None)
+
+    async def pod(method, path, **kwargs):
+        data = {"state": "done"} if path.startswith("/status/") else {}
+        return SimpleNamespace(status_code=200, content=b"x", json=lambda: data)
+
+    monkeypatch.setattr(main, "pod_request", pod)
+    assert TestClient(main.app).get("/api/status/job").json()["state"] == "done"
+    assert updates == []

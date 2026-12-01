@@ -579,6 +579,9 @@ async def _store_ready_video(uid: int, job_id: str, status: dict[str, Any], *, m
     except (httpx.HTTPError, ValueError):
         payload = {}
     if not isinstance(payload, dict) or not payload.get("url"):
+        existing = await asyncio.to_thread(_load_video, uid, job_id)
+        if existing and existing.get("url"):
+            return True
         waiting = dict(status)
         waiting["state"] = "finishing"
         await asyncio.to_thread(_update_video_from_status, job_id, waiting)
