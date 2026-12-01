@@ -25,6 +25,9 @@ from costs import (
     summarize_days,
 )
 from assets import parse_asset
+import media_store
+from media_store import archiver
+from gpu_wake import GpuError, enabled as gpu_autosleep_enabled, gpu, media_key, presign_get, rebase_pod_url
 from planner import TEMPLATES, create_plan
 
 import httpx
@@ -106,6 +109,8 @@ ALTER TABLE videos ADD COLUMN IF NOT EXISTS gpu_seconds DOUBLE PRECISION;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS credits_charged INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS compute_cost NUMERIC(12, 6);
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS revenue NUMERIC(12, 6);
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS archived_bytes BIGINT;
 """
 
 
@@ -314,9 +319,26 @@ def rewrite_media(video: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+class PodAsleep(httpx.TransportError):
+    """The on-demand GPU pod is not running (GPU_AUTOSLEEP_ENABLED only)."""
+
+
+async def pod_base() -> str:
+    if not gpu_autosleep_enabled():
+        return POD_API_BASE
+    try:
+        base = await gpu.ready_base()
+    except (GpuError, httpx.HTTPError, ValueError):
+        base = None
+    if not base:
+        raise PodAsleep("GPU pod is asleep")
+    return base
+
+
 async def pod_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
+    base = await pod_base()
     async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-        return await client.request(method, POD_API_BASE + path, **kwargs)
+        return await client.request(method, base + path, **kwargs)
 
 
 app = FastAPI(title="Video Studio API", docs_url=None, redoc_url=None)
@@ -326,11 +348,125 @@ app = FastAPI(title="Video Studio API", docs_url=None, redoc_url=None)
 def startup() -> None:
     require_config()
     ensure_schema()
+    if media_store.enabled():
+        asyncio.get_event_loop().create_task(_backfill_archive())
 
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "public_base": PUBLIC_BASE_URL}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": media_store.enabled()}
+
+
+# ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
+
+_POD_TO_VOLUME = {"video.mp4": "final.mp4", "download.mp4": "final.mp4", "image.png": "first_frame.png"}
+
+
+async def _pod_media_url(pod_path: str) -> str | None:
+    """Full URL for a pod path like /media/<id>/video.mp4: the pod, or the network volume via S3 while it sleeps."""
+    try:
+        return await pod_base() + pod_path
+    except PodAsleep:
+        parts = pod_path.strip("/").split("/")
+        if len(parts) != 3 or parts[0] != "media":
+            return None
+        return presign_get(f"t2v/out/{parts[1]}/{_POD_TO_VOLUME.get(parts[2], parts[2])}")
+
+
+def _record_archive(job_id: str, result: dict[str, Any]) -> None:
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE videos SET archived_at = NOW(), archived_bytes = %s WHERE id = %s",
+                    (int(result.get("bytes") or 0), job_id),
+                )
+    except Exception:
+        pass  # the manifest on disk is the source of truth for serving
+
+
+def _schedule_archive(job_id: str, parts: Any = None) -> None:
+    try:
+        count = int(parts) if parts else None
+    except (TypeError, ValueError):
+        count = None
+    archiver.schedule(job_id, _pod_media_url, parts=count, on_done=_record_archive)
+
+
+async def _backfill_archive() -> None:
+    """Copy finished videos that are not on our disk yet (older ones, missed polls), one at a time.
+
+    Runs at startup and then every 30 minutes; does nothing while the pod is unreachable.
+    """
+    await asyncio.sleep(20)
+    while True:
+        try:
+            with connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT id FROM videos WHERE state = 'done' AND archived_at IS NULL ORDER BY created_at DESC LIMIT 500"
+                    )
+                    ids = [row[0] for row in cur.fetchall()]
+        except Exception:
+            ids = []
+        for job_id in ids:
+            try:
+                result = await media_store.archive_job(job_id, _pod_media_url)
+            except Exception:
+                continue
+            if result:
+                _record_archive(job_id, result)
+        await asyncio.sleep(1800)
+
+
+def _local_media(job_id: str, kind: str, disposition: str, filename: str) -> FileResponse | None:
+    path = media_store.local_file(job_id, kind)
+    if not path:
+        return None
+    return FileResponse(
+        path,
+        media_type=media_store.content_type(path),
+        headers={"Content-Disposition": f'{disposition}; filename="{filename}"', "Cache-Control": "private, max-age=86400"},
+    )
+
+
+@app.exception_handler(PodAsleep)
+async def pod_asleep_handler(request: Request, exc: PodAsleep) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"state": "asleep", "message": "Сервер генерации спит. Он запустится, когда ты нажмёшь «Сгенерировать»."},
+    )
+
+
+def _wake_message(eta_s: int) -> str:
+    minutes = max(1, math.ceil(int(eta_s or 0) / 60))
+    return f"Запускаем сервер ~{minutes} мин. Генерация начнётся сама, кредиты спишутся только при старте."
+
+
+@app.get("/api/gpu/status")
+async def api_gpu_status(request: Request) -> dict[str, Any]:
+    require_user(request)
+    try:
+        st = await gpu.status()
+    except (GpuError, httpx.HTTPError, ValueError):
+        return {"enabled": True, "state": "unknown"}
+    st.pop("base", None)
+    if st.get("state") in {"off", "starting"}:
+        st["message"] = _wake_message(st.get("etaSeconds") or 0)
+    return st
+
+
+@app.post("/api/gpu/wake")
+async def api_gpu_wake(request: Request) -> Any:
+    require_user(request)
+    try:
+        st = await gpu.wake()
+    except GpuError:
+        return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
+    st.pop("base", None)
+    if st.get("state") != "ready":
+        st["message"] = _wake_message(st.get("etaSeconds") or 0)
+    return st
 
 
 @app.get("/api/plan/templates")
@@ -686,7 +822,8 @@ async def api_generate(request: Request) -> Any:
             _GENERATE_REQUESTS.pop(key, None)
             return
         outcome = done.result()
-        if isinstance(outcome, JSONResponse) and outcome.status_code >= 400:
+        # 202 = GPU still waking: the browser resends the same request id, which must run again.
+        if isinstance(outcome, JSONResponse) and (outcome.status_code >= 400 or outcome.status_code == 202):
             _GENERATE_REQUESTS.pop(key, None)
 
     task.add_done_callback(_drop_unusable)
@@ -696,6 +833,18 @@ async def api_generate(request: Request) -> Any:
 async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     seconds = max(5, int(body.get("seconds") or 5))
     cost = credit_cost(seconds)
+    if gpu_autosleep_enabled():
+        # Wake the pod first and charge nothing until it can take the job.
+        try:
+            st = await gpu.wake()
+        except GpuError:
+            return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
+        if st.get("state") != "ready":
+            return JSONResponse(status_code=202, content={
+                "state": "waking",
+                "etaSeconds": st.get("etaSeconds"),
+                "message": _wake_message(st.get("etaSeconds") or 0),
+            })
     with connect(transactional=True) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT credits, email FROM users WHERE id = %s FOR UPDATE", (uid,))
@@ -813,6 +962,7 @@ async def api_status(request: Request, job_id: str) -> Any:
         video_res = await pod_request("GET", "/video/" + job_id)
         if video_res.status_code == 200:
             _save_pod_video(uid, job_id, video_res.json() or {})
+            _schedule_archive(job_id, data.get("parts"))
     if isinstance(data, dict) and data.get("partUrls"):
         data = dict(data)
         data["partUrls"] = [f"/api/media/{job_id}/part/{index + 1}" for index, _ in enumerate(data["partUrls"])]
@@ -848,12 +998,17 @@ async def api_cancel(request: Request, job_id: str) -> Any:
 
 
 @app.get("/api/media/{job_id}/part/{number}")
-async def api_media_part(request: Request, job_id: str, number: int) -> StreamingResponse:
+async def api_media_part(request: Request, job_id: str, number: int) -> Response:
     """A finished scene of a running job, so the chat can preview it before the full video exists."""
     uid = require_user(request)
     if number < 1 or number > 100 or not _owns(uid, job_id):
         raise HTTPException(status_code=404, detail="Файл не найден.")
-    source = f"{POD_API_BASE}/media/{job_id}/part-{number}.mp4"
+    local = _local_media(job_id, f"part-{number}", "inline", f"{job_id}-part-{number}.mp4")
+    if local:
+        return local
+    source = await _pod_media_url(f"/media/{job_id}/part-{number}.mp4")
+    if not source:
+        raise PodAsleep("GPU pod is asleep")
     return await _proxy_stream(request, source, "video/mp4", "inline", f"{job_id}-part-{number}.mp4")
 
 
@@ -869,6 +1024,8 @@ async def api_video(request: Request, job_id: str) -> Any:
             data = res.json() or {}
             _save_pod_video(uid, job_id, data)
             video = _load_video(uid, job_id) or video
+    if video.get("state") == "done":
+        _schedule_archive(job_id)
     return rewrite_media(video) if video.get("state") == "done" or video.get("url") else None
 
 
@@ -912,6 +1069,7 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
         await pod_request("DELETE", "/videos/" + job_id)
     except httpx.HTTPError:
         pass
+    media_store.remove(job_id)
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM videos WHERE id = %s AND user_id = %s", (job_id, uid))
@@ -919,7 +1077,7 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
 
 
 @app.get("/api/media/{job_id}/{kind}")
-async def api_media(request: Request, job_id: str, kind: str) -> StreamingResponse:
+async def api_media(request: Request, job_id: str, kind: str) -> Response:
     uid = require_user(request)
     video = _load_video(uid, job_id)
     if not video:
@@ -933,11 +1091,29 @@ async def api_media(request: Request, job_id: str, kind: str) -> StreamingRespon
     if kind not in mapping:
         raise HTTPException(status_code=404, detail="Файл не найден.")
     field, fallback, content_type, disposition = mapping[kind]
-    source = video.get(field) or (POD_API_BASE + fallback)
+    local = _local_media(job_id, kind, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
+    if local:
+        return local
+    base = POD_API_BASE
+    if gpu_autosleep_enabled():
+        try:
+            base = await gpu.ready_base() or ""
+        except (GpuError, httpx.HTTPError, ValueError):
+            base = ""
+    source = video.get(field) or (base + fallback)
     if source.startswith("/"):
-        source = POD_API_BASE + source if source.startswith("/media/") else PUBLIC_BASE_URL + source
+        source = base + source if source.startswith("/media/") else PUBLIC_BASE_URL + source
         if source.startswith(PUBLIC_BASE_URL):
-            source = POD_API_BASE + fallback
+            source = base + fallback
+    if gpu_autosleep_enabled():
+        if base:
+            source = rebase_pod_url(source, base)
+        else:
+            # Pod asleep: read the file straight from the network volume (RunPod S3 API).
+            key = media_key(job_id, kind)
+            source = presign_get(key) if key else None
+            if not source:
+                raise PodAsleep("GPU pod is asleep")
     return await _proxy_stream(request, source, content_type, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
 
 
