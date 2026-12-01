@@ -301,9 +301,15 @@ async function loadWorkspace() {
       remote = await migrateWorkspace({chats: mine, drafts: deviceDrafts});
       imported = true;
     } catch {
-      chats = mine.length ? mine : read(userKey(CHAT_KEY), []);
-      drafts = deviceDrafts;
-      workspaceReady = false;
+      chats = Array.isArray(remote.chats) ? remote.chats.slice() : [];
+      const known = new Set(chats.map(chat => chat.id));
+      for (const chat of mine) {
+        if (chat?.id && !known.has(chat.id)) chats.push(chat);
+      }
+      drafts = {...(remote.drafts || {}), ...deviceDrafts};
+      workspaceUpdatedAt = remote.updatedAt || null;
+      write(userKey(CHAT_KEY), chats);
+      workspaceReady = true;
       return;
     }
   }
@@ -1054,7 +1060,7 @@ async function runPlan(item) {
       item.done = true;
       return;
     }
-    let image = item.image || null;
+    let image = attachment?.url || item.image || null;
     if (!image && plan.scene?.assetId) {
       const file = await fetch('/api/assets/' + encodeURIComponent(plan.scene.assetId), {credentials: 'include'});
       if (file.ok) {
