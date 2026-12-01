@@ -241,7 +241,11 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .mode-options { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 0 4px 8px; }
 .mode-options button { justify-content: center; min-height: 38px; padding: 6px 8px; background: var(--soft); font-size: .78rem; font-weight: 650; }
 .mode-options button[aria-checked=true],
-#autonomy-options button[aria-pressed=true] { background: var(--active); color: var(--ink); }
+#autonomy-options button[aria-pressed=true],
+#enhance-options button[aria-pressed=true] { background: var(--active); color: var(--ink); }
+#enhance-confirm { justify-content: center; background: var(--accent); color: #fff; font-weight: 700; }
+[data-theme=dark] #enhance-confirm { color: #171021; }
+.enhance-badge { display: inline-block; margin: 0 0 4px; padding: 1px 7px; border-radius: 999px; background: var(--active); font-size: .72rem; font-weight: 700; }
 
 .waveform {
   flex: 1 1 auto;

@@ -124,7 +124,7 @@ export async function getStatus(id, options = {}) {
     part: Number(status.part) || 0,
     parts: Number(status.parts) || 0,
     partUrls: urls,
-    mode: ['transform', 'video'].includes(status.mode) ? status.mode : undefined,
+    mode: ['transform', 'video', 'enhance'].includes(status.mode) ? status.mode : undefined,
   };
 }
 
@@ -174,6 +174,31 @@ export async function saveAsset(body) {
   const data = await request('/assets', {method: 'POST', body: JSON.stringify(body), retries: 0});
   if (!data?.id) throw new Error('Не удалось сохранить материал.');
   return data;
+}
+
+export async function enhanceVideo(id, options = {}) {
+  const clientRequestId = options.clientRequestId || newRequestId();
+  const body = {
+    upscale: options.upscale !== false,
+    interpolate: options.interpolate !== false,
+    client_request_id: clientRequestId,
+  };
+  const deadline = Date.now() + 20 * 60 * 1000;
+  let result = null;
+  for (;;) {
+    result = await request('/videos/' + encodeURIComponent(id) + '/enhance', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      retries: 4,
+    });
+    if (result?.state !== 'waking') break;
+    if (typeof options.onWaking === 'function') options.onWaking(result.message || 'Запускаем сервер…', result.etaSeconds);
+    if (Date.now() > deadline) throw new Error('Сервер генерации не запустился. Попробуй ещё раз.');
+    await sleep(15000);
+  }
+  if (typeof options.onWaking === 'function') options.onWaking('', 0);
+  if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
+  return result;
 }
 
 export async function requestDirectorStill(body) {

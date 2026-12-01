@@ -114,6 +114,7 @@ ALTER TABLE videos ADD COLUMN IF NOT EXISTS archived_bytes BIGINT;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS r2_at TIMESTAMPTZ;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS r2_parts INTEGER;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS r2_bytes BIGINT;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS source_id TEXT;
 """
 
 
@@ -342,6 +343,8 @@ def rewrite_media(video: dict[str, Any]) -> dict[str, Any]:
     if video.get("image_url") or video.get("imageUrl"):
         out["imageUrl"] = f"{base}/image"
         out.pop("image_url", None)
+    if video.get("source_id"):
+        out["sourceId"] = video["source_id"]
     return out
 
 
@@ -418,12 +421,25 @@ def _record_archive(job_id: str, result: dict[str, Any]) -> None:
         pass  # the stored copy itself is the source of truth; the next backfill re-marks it
 
 
-def _schedule_archive(job_id: str, parts: Any = None) -> None:
+def _archive_url_for(job_id: str, media_id: str | None = None):
+    """Map /media/<studio id>/… to the pod path. Enhanced files live under /media/pp-<id>/."""
+    folder = media_id or job_id
+
+    async def url_for(pod_path: str) -> str | None:
+        prefix = f"/media/{job_id}/"
+        if folder != job_id and isinstance(pod_path, str) and pod_path.startswith(prefix):
+            pod_path = f"/media/{folder}/" + pod_path[len(prefix):]
+        return await _pod_media_url(pod_path)
+
+    return url_for
+
+
+def _schedule_archive(job_id: str, parts: Any = None, *, media_id: str | None = None) -> None:
     try:
         count = int(parts) if parts else None
     except (TypeError, ValueError):
         count = None
-    archiver.schedule(job_id, _pod_media_url, parts=count, on_done=_record_archive)
+    archiver.schedule(job_id, _archive_url_for(job_id, media_id), parts=count, on_done=_record_archive)
 
 
 async def _backfill_archive() -> None:
@@ -442,15 +458,16 @@ async def _backfill_archive() -> None:
                     if media_store.r2_enabled():
                         missing.append("r2_at IS NULL")
                     cur.execute(
-                        "SELECT id FROM videos WHERE state = 'done' AND (" + " OR ".join(missing or ["FALSE"])
+                        "SELECT id, mode FROM videos WHERE state = 'done' AND (" + " OR ".join(missing or ["FALSE"])
                         + ") ORDER BY created_at DESC LIMIT 500"
                     )
-                    ids = [row[0] for row in cur.fetchall()]
+                    ids = [(row[0], row[1]) for row in cur.fetchall()]
         except Exception:
             ids = []
-        for job_id in ids:
+        for job_id, mode in ids:
             try:
-                result = await media_store.archive_job(job_id, _pod_media_url)
+                media_id = f"pp-{job_id}" if mode == "enhance" else None
+                result = await media_store.archive_job(job_id, _archive_url_for(job_id, media_id))
             except Exception:
                 continue
             if result:
@@ -1011,6 +1028,219 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     return {"id": job_id, "credits": user["credits"], "unlimited": is_free_email(user.get("email"))}
 
 
+_ENHANCE_REQUESTS: dict[tuple[int, str], tuple[float, "asyncio.Future[Any]"]] = {}
+
+
+def _flag(body: dict[str, Any], name: str) -> bool:
+    if name not in body:
+        return True
+    return bool(body.get(name))
+
+
+def _postprocess_target(video: dict[str, Any]) -> dict[str, Any]:
+    if video.get("mode") == "enhance":
+        return {"url": video.get("url") or f"/media/pp-{video['id']}/video.mp4"}
+    return {"id": video["id"]}
+
+
+def _fail_enhance(uid: int, job_id: str, message: str) -> None:
+    """Refund a charged enhance once. A second poll sees credits_charged already cleared."""
+    with connect(transactional=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT credits_charged FROM videos WHERE id = %s AND user_id = %s FOR UPDATE",
+                (job_id, uid),
+            )
+            row = cur.fetchone()
+            if not row:
+                return
+            charged = int(row[0] or 0)
+            cur.execute(
+                """UPDATE videos
+                   SET state = 'failed', message = %s, credits_charged = 0, updated_at = NOW(),
+                       ended_at = COALESCE(ended_at, NOW())
+                   WHERE id = %s AND user_id = %s""",
+                (message, job_id, uid),
+            )
+            if charged:
+                cur.execute("UPDATE users SET credits = credits + %s WHERE id = %s", (charged, uid))
+                cur.execute(
+                    "INSERT INTO credit_ledger (user_id, delta, reason) VALUES (%s, %s, %s)",
+                    (uid, charged, "enhance_refund"),
+                )
+
+
+async def _enhance_poll(uid: int, job_id: str, video: dict[str, Any]) -> dict[str, Any]:
+    try:
+        res = await pod_request("GET", "/postprocess/" + job_id)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Не удалось получить статус улучшения.")
+    if res.status_code == 404:
+        _fail_enhance(uid, job_id, "Задача улучшения не найдена.")
+        raise HTTPException(status_code=404, detail="Задача улучшения не найдена.")
+    if res.status_code >= 400:
+        raise HTTPException(status_code=502, detail="Не удалось получить статус улучшения.")
+    data = res.json() if res.content else {}
+    if not isinstance(data, dict):
+        data = {}
+    state = data.get("state") or "queued"
+    if state in {"failed", "error", "cancelled", "canceled"}:
+        _fail_enhance(uid, job_id, data.get("message") or "Не удалось улучшить видео.")
+        data = dict(data)
+        data["state"] = "failed"
+        data["mode"] = "enhance"
+        return data
+    _update_video_from_status(job_id, data)
+    if state == "done":
+        url = data.get("url") or f"/media/pp-{job_id}/video.mp4"
+        _save_pod_video(uid, job_id, {
+            "url": url,
+            "downloadUrl": data.get("downloadUrl") or data.get("download_url") or url,
+            "poster": data.get("poster"),
+            "imageUrl": data.get("imageUrl") or data.get("image_url"),
+            "seconds": data.get("seconds") or video.get("seconds"),
+        })
+        _schedule_archive(job_id, data.get("parts"), media_id=f"pp-{job_id}")
+    data = dict(data)
+    data["mode"] = "enhance"
+    return data
+
+
+async def _enhance_impl(uid: int, source_id: str, body: dict[str, Any]) -> Any:
+    upscale = _flag(body, "upscale")
+    interpolate = _flag(body, "interpolate")
+    if not upscale and not interpolate:
+        raise HTTPException(status_code=400, detail="Выбери чёткость или плавность.")
+    source = _load_video(uid, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Видео не найдено.")
+    if source.get("state") != "done" or not (source.get("url") or source.get("id")):
+        raise HTTPException(status_code=409, detail="Сначала дождись готового ролика.")
+    seconds = max(5, int(source.get("seconds") or 5))
+    cost = credit_cost(seconds)
+    if gpu_autosleep_enabled():
+        blocked = _generate_block(uid, seconds)
+        if blocked:
+            return blocked
+        try:
+            awake = await gpu.wake()
+        except GpuError:
+            return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
+        if awake.get("state") != "ready":
+            return JSONResponse(status_code=202, content={
+                "state": "waking",
+                "etaSeconds": awake.get("etaSeconds"),
+                "message": _wake_message(awake.get("etaSeconds") or 0),
+            })
+    charged = 0
+    expected_revenue = 0.0
+    with connect(transactional=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT credits, email FROM users WHERE id = %s FOR UPDATE", (uid,))
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=401, detail="Войди через Google, чтобы продолжить.")
+            credits, email = row
+            unlimited = is_free_email(email)
+            cur.execute(
+                "SELECT delta, reason FROM credit_ledger WHERE user_id = %s ORDER BY id",
+                (uid,),
+            )
+            ledger = [(int(item[0]), item[1]) for item in cur.fetchall()]
+            if not unlimited:
+                if credits < cost:
+                    return JSONResponse(status_code=402, content={
+                        "message": f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
+                        "credits": credits,
+                        "requiredCredits": cost,
+                    })
+                expected_revenue = estimate_revenue(ledger, cost, unlimited=False, packs=CREDIT_PACKS)
+                cur.execute("UPDATE users SET credits = credits - %s WHERE id = %s", (cost, uid))
+                cur.execute(
+                    "INSERT INTO credit_ledger (user_id, delta, reason) VALUES (%s, %s, %s)",
+                    (uid, -cost, "enhance"),
+                )
+                charged = cost
+    try:
+        res = await pod_request("POST", "/postprocess", json={
+            **_postprocess_target(source),
+            "upscale": upscale,
+            "interpolate": interpolate,
+        })
+        if res.status_code >= 400:
+            raise HTTPException(status_code=502, detail="Под не принял улучшение.")
+        created = res.json() if res.content else {}
+        if not isinstance(created, dict):
+            created = {}
+        new_id = created.get("id")
+        if not new_id or created.get("state") in {"failed", "error", "cancelled", "canceled"}:
+            raise HTTPException(status_code=502, detail="Под не принял улучшение.")
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO videos (
+                           id, user_id, prompt, seconds, mode, state, message, source_id,
+                           started_at, credits_charged, revenue
+                       ) VALUES (%s, %s, %s, %s, 'enhance', 'queued', %s, %s, NOW(), %s, %s)
+                       ON CONFLICT (id) DO NOTHING""",
+                    (
+                        str(new_id), uid, source.get("prompt") or "", seconds,
+                        "Улучшаю качество", source_id, charged, expected_revenue,
+                    ),
+                )
+    except HTTPException:
+        if charged:
+            _refund(uid, charged, "enhance_refund")
+        raise
+    except (httpx.HTTPError, ValueError):
+        if charged:
+            _refund(uid, charged, "enhance_refund")
+        raise HTTPException(status_code=502, detail="Не удалось связаться с генератором.")
+    user = fetch_user(uid)
+    return {
+        "id": str(new_id),
+        "sourceId": source_id,
+        "credits": user["credits"] if user else None,
+        "unlimited": bool(user and is_free_email(user.get("email"))),
+        "creditsCharged": charged,
+    }
+
+
+@app.post("/api/videos/{job_id}/enhance")
+async def api_enhance(request: Request, job_id: str) -> Any:
+    uid = require_user(request)
+    body = await request.json()
+    if not isinstance(body, dict):
+        body = {}
+    request_id = _client_request_id(body)
+    if not request_id:
+        return await _enhance_impl(uid, job_id, body)
+    now = asyncio.get_running_loop().time()
+    for key, (stamp, _) in list(_ENHANCE_REQUESTS.items()):
+        if now - stamp > _GENERATE_TTL_S:
+            _ENHANCE_REQUESTS.pop(key, None)
+    key = (uid, request_id)
+    existing = _ENHANCE_REQUESTS.get(key)
+    if existing:
+        return await asyncio.shield(existing[1])
+    task = asyncio.ensure_future(_enhance_impl(uid, job_id, body))
+    _ENHANCE_REQUESTS[key] = (now, task)
+
+    def _drop_unusable(done: asyncio.Future) -> None:
+        current = _ENHANCE_REQUESTS.get(key)
+        if not current or current[1] is not done:
+            return
+        if done.cancelled() or done.exception() is not None:
+            _ENHANCE_REQUESTS.pop(key, None)
+            return
+        outcome = done.result()
+        if isinstance(outcome, JSONResponse) and (outcome.status_code >= 400 or outcome.status_code == 202):
+            _ENHANCE_REQUESTS.pop(key, None)
+
+    task.add_done_callback(_drop_unusable)
+    return await asyncio.shield(task)
+
+
 def _refund(uid: int, amount: int, reason: str) -> None:
     with connect(transactional=True) as conn:
         with conn.cursor() as cur:
@@ -1024,8 +1254,11 @@ def _refund(uid: int, amount: int, reason: str) -> None:
 @app.get("/api/status/{job_id}")
 async def api_status(request: Request, job_id: str) -> Any:
     uid = require_user(request)
-    if not _owns(uid, job_id):
+    video = _load_video(uid, job_id)
+    if not video:
         raise HTTPException(status_code=404, detail="Задача не найдена.")
+    if video.get("mode") == "enhance":
+        return await _enhance_poll(uid, job_id, video)
     res = await pod_request("GET", "/status/" + job_id)
     if res.status_code == 404:
         raise HTTPException(status_code=404, detail="Задача не найдена.")
@@ -1093,14 +1326,18 @@ async def api_video(request: Request, job_id: str) -> Any:
     video = _load_video(uid, job_id)
     if not video:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
-    if video.get("state") != "done":
+    if video.get("mode") == "enhance" and video.get("state") != "done":
+        await _enhance_poll(uid, job_id, video)
+        video = _load_video(uid, job_id) or video
+    elif video.get("state") != "done":
         res = await pod_request("GET", "/video/" + job_id)
         if res.status_code == 200:
             data = res.json() or {}
             _save_pod_video(uid, job_id, data)
             video = _load_video(uid, job_id) or video
     if video.get("state") == "done":
-        _schedule_archive(job_id)
+        media_id = f"pp-{job_id}" if video.get("mode") == "enhance" else None
+        _schedule_archive(job_id, media_id=media_id)
     return rewrite_media(video) if video.get("state") == "done" or video.get("url") else None
 
 
@@ -1112,7 +1349,7 @@ async def api_videos(request: Request) -> Any:
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT id, prompt, seconds, mode, state, url, download_url, poster, image_url
+                """SELECT id, prompt, seconds, mode, state, url, download_url, poster, image_url, source_id
                    FROM videos WHERE user_id = %s ORDER BY created_at DESC""",
                 (uid,),
             )
@@ -1129,6 +1366,7 @@ async def api_videos(request: Request) -> Any:
             "downloadUrl": row[6],
             "poster": row[7],
             "imageUrl": row[8],
+            "source_id": row[9],
         }
         if item["state"] == "done" and item["url"]:
             videos.append(rewrite_media(item))
@@ -1173,11 +1411,12 @@ async def api_media(request: Request, job_id: str, kind: str) -> Response:
     video = _load_video(uid, job_id)
     if not video:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
+    media_id = f"pp-{job_id}" if video.get("mode") == "enhance" else job_id
     mapping = {
-        "video": ("url", f"/media/{job_id}/video.mp4", "video/mp4", "inline"),
-        "download": ("download_url", f"/media/{job_id}/download.mp4", "video/mp4", "attachment"),
-        "poster": ("poster", f"/media/{job_id}/poster.jpg", "image/jpeg", "inline"),
-        "image": ("image_url", f"/media/{job_id}/image.png", "image/png", "inline"),
+        "video": ("url", f"/media/{media_id}/video.mp4", "video/mp4", "inline"),
+        "download": ("download_url", f"/media/{media_id}/video.mp4", "video/mp4", "attachment"),
+        "poster": ("poster", f"/media/{media_id}/poster.jpg", "image/jpeg", "inline"),
+        "image": ("image_url", f"/media/{media_id}/image.png", "image/png", "inline"),
     }
     if kind not in mapping:
         raise HTTPException(status_code=404, detail="Файл не найден.")
@@ -1365,7 +1604,7 @@ def _load_video(uid: int, job_id: str) -> dict[str, Any] | None:
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT id, prompt, seconds, mode, state, message, url, download_url, poster, image_url
+                """SELECT id, prompt, seconds, mode, state, message, url, download_url, poster, image_url, source_id
                    FROM videos WHERE id = %s AND user_id = %s""",
                 (job_id, uid),
             )
@@ -1383,6 +1622,7 @@ def _load_video(uid: int, job_id: str) -> dict[str, Any] | None:
         "download_url": row[7],
         "poster": row[8],
         "image_url": row[9],
+        "source_id": row[10],
     }
 
 

@@ -170,6 +170,7 @@
   <dialog class="viewer" id="viewer" aria-label="Просмотр на весь экран">
     <div class="viewer-bar">
       <button class="viewer-action" id="close-viewer" type="button">Закрыть</button>
+      <button class="viewer-action" id="viewer-enhance" type="button" hidden>Улучшить качество</button>
       <a class="viewer-action" id="viewer-download" hidden>Скачать</a>
     </div>
     <p id="viewer-note" class="viewer-note" hidden>Видео ещё не готово, подожди</p>
@@ -190,6 +191,15 @@
     <p class="plus-label">Шаблоны</p>
     <div id="plus-templates"></div>
     <button type="button" role="menuitemradio" id="menu-director" aria-checked="false">Режиссёр</button>
+  </div>
+  <div id="enhance-sheet" class="sheet sheet-compact" role="dialog" aria-label="Улучшить качество" hidden>
+    <p class="plus-label">Улучшить качество</p>
+    <div class="mode-options" id="enhance-options">
+      <button type="button" id="enhance-upscale" aria-pressed="true">Чёткость (1080p)</button>
+      <button type="button" id="enhance-smooth" aria-pressed="true">Плавность (×2 кадров)</button>
+    </div>
+    <p class="plus-label" id="enhance-price">Спишется 1 кредит</p>
+    <button type="button" id="enhance-confirm">Улучшить</button>
   </div>
   <div id="tune-sheet" class="sheet sheet-compact" role="dialog" aria-label="План и длина" hidden>
     <p class="plus-label">Как снимать</p>

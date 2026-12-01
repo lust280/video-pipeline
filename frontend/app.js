@@ -1,4 +1,4 @@
-import {generate, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset} from './api.js';
+import {generate, enhanceVideo, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -23,6 +23,11 @@ const GEN_STEPS = [
   {states: ['image'], label: 'Рисую первый кадр'},
   {states: ['video'], label: 'Оживляю видео'},
   {states: ['finishing'], label: 'Финальная обработка'},
+];
+const GEN_STEPS_ENHANCE = [
+  {states: ['queued'], label: 'Жду очередь'},
+  {states: ['running'], label: 'Улучшаю качество'},
+  {states: ['finishing'], label: 'Сохраняю ролик'},
 ];
 const GEN_STEPS_TRANSFORM = [
   {states: ['queued', 'scene', 'image_before'], label: 'Рисую «было»'},
@@ -126,7 +131,7 @@ $('menu-button').onclick = () => {
 };
 $('scrim').onclick = $('close-menu').onclick = () => { setMenu(false); $('menu-button').focus(); };
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && (plusOpen() || $('tune-sheet')?.classList.contains('is-open'))) setSheet(null, false);
+  if (event.key === 'Escape' && document.querySelector('.sheet.is-open')) setSheet(null, false);
   if (event.key === 'Escape' && $('chat-menu') && !$('chat-menu').hidden) {
     closeChatMenu();
     return;
@@ -439,6 +444,14 @@ function openMedia(video, image = false, partial = false) {
     download.hidden = true;
     download.removeAttribute('href');
   }
+  const improve = $('viewer-enhance');
+  if (!image && video.url && !partial) {
+    improve.hidden = false;
+    improve.onclick = () => openEnhance(video);
+  } else {
+    improve.hidden = true;
+    improve.onclick = null;
+  }
   note.hidden = !partial;
   viewer.showModal();
 }
@@ -446,6 +459,7 @@ $('close-viewer').onclick = () => $('viewer').close();
 $('viewer').onclose = () => {
   $('viewer-content').replaceChildren();
   $('viewer-download').hidden = true;
+  $('viewer-enhance').hidden = true;
   $('viewer-note').hidden = true;
 };
 
@@ -499,6 +513,7 @@ function renderGallery() {
     const title = node('p','gallery-title',video.prompt);
     title.title = video.prompt;
     const actions = node('div','video-actions');
+    const improve = button('Улучшить качество', () => openEnhance(video));
     const remove = button('Удалить', () => {
       openConfirm({
         title: VIDEO_DELETE_COPY.title,
@@ -508,7 +523,7 @@ function renderGallery() {
       });
     });
     remove.setAttribute('aria-label', 'Удалить видео «' + video.prompt + '»');
-    actions.append(download(video), remove);
+    actions.append(download(video), improve, remove);
     const select = node('input');
     select.type = 'checkbox';
     select.checked = selectedVideos.has(video.id);
@@ -520,7 +535,9 @@ function renderGallery() {
       $('delete-selected-videos').hidden = !selectedVideos.size;
       $('delete-selected-videos').textContent = 'Удалить выбранные (' + selectedVideos.size + ')';
     };
-    card.append(select, poster(video), title, actions);
+    card.append(select, poster(video));
+    if (video.mode === 'enhance') card.append(node('p', 'enhance-badge', 'Улучшено'));
+    card.append(title, actions);
     gallery.append(card);
   }
 }
@@ -577,6 +594,7 @@ $('confirm-delete').onclose = async () => {
 
 function stepsFor(status, fallbackMode) {
   const mode = (status && status.mode) || fallbackMode || selectedMode || 'video';
+  if (mode === 'enhance') return GEN_STEPS_ENHANCE;
   return mode === 'transform' ? GEN_STEPS_TRANSFORM : GEN_STEPS;
 }
 function stepIndex(state, steps) {
@@ -1048,11 +1066,14 @@ function renderThread() {
       answer.append(node('p', '', 'Видеофайл удалён.'));
     } else if (video) {
       const actions = node('div','video-actions');
-      actions.append(download(video), button('Новая версия', () => {
+      actions.append(download(video), button('Улучшить качество', () => openEnhance(video)), button('Новая версия', () => {
         selectSource(item);
         $('prompt').focus({preventScroll: true});
       }));
-      answer.append(node('p','','Видео готово'), finalTile(video), actions);
+      const ready = node('p', '');
+      ready.textContent = 'Видео готово';
+      if (item.mode === 'enhance' || video.mode === 'enhance') ready.append(node('span', 'enhance-badge', 'Улучшено'));
+      answer.append(ready, finalTile(video), actions);
       const still = node('details');
       still.append(node('summary','','Первый кадр'), poster(video, true));
       answer.append(still);
@@ -1384,10 +1405,64 @@ document.querySelector('.mode-options').onclick = event => {
 };
 $('sheet-scrim').onclick = () => setSheet(null, false);
 document.addEventListener('click', event => {
-  if (!$('plus-menu').classList.contains('is-open') && !$('tune-sheet').classList.contains('is-open')) return;
-  if (event.target.closest('.sheet') || event.target.closest('#attach') || event.target.closest('#tune-pill')) return;
+  if (!document.querySelector('.sheet.is-open')) return;
+  if (event.target.closest('.sheet') || event.target.closest('#attach') || event.target.closest('#tune-pill') || event.target.closest('#viewer-enhance')) return;
   setSheet(null, false);
 });
+function creditCost(seconds) {
+  const value = Math.max(5, Number(seconds) || 5);
+  return Math.max(1, Math.ceil(value / 5));
+}
+let enhanceTarget = null;
+function openEnhance(video) {
+  if (!video?.id) return;
+  enhanceTarget = video;
+  $('enhance-upscale').setAttribute('aria-pressed', 'true');
+  $('enhance-smooth').setAttribute('aria-pressed', 'true');
+  $('enhance-price').textContent = 'Спишется ' + creditsLabel(creditCost(video.seconds), false);
+  if ($('viewer').open) $('viewer').close();
+  setSheet('enhance-sheet', true);
+}
+function enhancePressed(id) {
+  return $(id).getAttribute('aria-pressed') === 'true';
+}
+for (const id of ['enhance-upscale', 'enhance-smooth']) {
+  $(id).onclick = () => $(id).setAttribute('aria-pressed', String(!enhancePressed(id)));
+}
+$('enhance-confirm').onclick = () => {
+  const video = enhanceTarget;
+  if (!video) return;
+  const upscale = enhancePressed('enhance-upscale');
+  const smooth = enhancePressed('enhance-smooth');
+  if (!upscale && !smooth) {
+    announce('Выбери чёткость или плавность.');
+    return;
+  }
+  setSheet(null, false);
+  startEnhance(video, upscale, smooth).catch(error => showGenerationError(error));
+};
+async function startEnhance(video, upscale, smooth) {
+  const result = await enhanceVideo(video.id, {upscale, interpolate: smooth, onWaking: text => announce(text)});
+  if (Number.isFinite(result.credits)) {
+    session.credits = result.credits;
+    renderAccount();
+  }
+  let chat = chats.find(row => row.items.some(item => item.id === video.id));
+  if (!chat) {
+    chat = {id: result.id, title: chatTitleFromPrompt(video.prompt || 'Улучшено'), items: []};
+    chats.unshift(chat);
+  }
+  chat.items.push({
+    id: result.id,
+    prompt: 'Улучшить качество',
+    seconds: video.seconds,
+    mode: 'enhance',
+    previousId: video.id,
+  });
+  saveChats();
+  showChat(chat.id);
+  track(result.id);
+}
 $('remove-attachment').onclick = () => setAttachment(null);
 $('photo').onchange = async () => {
   const file = $('photo').files[0];

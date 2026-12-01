@@ -178,7 +178,7 @@ def test_status_exposes_one_url_per_scene_and_keeps_heartbeat(monkeypatch):
         })
 
     monkeypatch.setattr(main, "require_user", lambda request: 7)
-    monkeypatch.setattr(main, "_owns", lambda uid, job_id: True)
+    monkeypatch.setattr(main, "_load_video", lambda uid, job_id: {"id": job_id, "mode": "video", "state": "generating", "seconds": 5})
     monkeypatch.setattr(main, "pod_request", fake_pod)
     monkeypatch.setattr(main, "_update_video_from_status", lambda job_id, status: None)
 
