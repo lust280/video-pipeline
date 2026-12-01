@@ -187,9 +187,10 @@ function activeSource() {
 }
 
 function renderSource() {
-  const item = activeSource();
+  const item = sourceItem && videoItems(currentChat()).includes(sourceItem) ? sourceItem : null;
+  if (!item) sourceItem = null;
   $('source-selection').hidden = !item;
-  $('clear-source').hidden = !sourceItem;
+  $('clear-source').hidden = !item;
   $('source-label').textContent = item ? 'На основе запроса · ' + versionLabel(currentChat(), item) : '';
 }
 
@@ -651,20 +652,30 @@ function planCostLine(plan) {
   const credits = plan.credits ?? clips;
   return plan.seconds + ' с · ' + clips + ' × 5 с · ' + creditsLabel(credits) + ' до генерации';
 }
+function forgetDraft(id) {
+  try { localStorage.removeItem(draftKey(id)); } catch {}
+}
 async function insertPlan(idea, templateId) {
-  const body = {idea: idea || ''};
+  const body = {idea: (idea || '').slice(0, 4000)};
   if (templateId) body.template = templateId;
-  else if (selectedMode === 'transform') body.mode = 'transform';
-  const plan = await createPlan(body);
-  let chat = currentChat();
-  if (!chat) {
-    chat = {id: 'chat-' + Date.now().toString(36), title: plan.title, items: []};
-    chats.unshift(chat);
-    chatId = chat.id;
-    try { sessionStorage.setItem(userKey('video-studio-active-chat'), chat.id); } catch {}
-  } else if (!videoItems(chat).length) {
-    chat.title = plan.title;
+  else {
+    body.seconds = selectedSeconds;
+    if (selectedMode === 'transform') body.mode = 'transform';
   }
+  let targetId = chatId;
+  let chat = chats.find(row => row.id === targetId);
+  if (!chat) {
+    chat = {id: 'chat-' + Date.now().toString(36), title: (idea || 'План').slice(0, 80), items: []};
+    chats.unshift(chat);
+    targetId = chat.id;
+    chatId = targetId;
+    try { sessionStorage.setItem(userKey('video-studio-active-chat'), chat.id); } catch {}
+    saveChats();
+  }
+  const plan = await createPlan(body);
+  chat = chats.find(row => row.id === targetId);
+  if (!chat) return null;
+  if (!videoItems(chat).length) chat.title = plan.title;
   const item = {
     id: 'plan-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     kind: 'plan',
@@ -672,10 +683,13 @@ async function insertPlan(idea, templateId) {
     plan,
   };
   chat.items.push(item);
+  if (!templateId) {
+    forgetDraft(targetId);
+    if (chatId === targetId && $('prompt').value.trim() === (idea || '')) $('prompt').value = '';
+  }
   saveChats();
-  if (!templateId && $('prompt').value.trim() === (idea || '')) $('prompt').value = '';
   renderChats();
-  renderThread();
+  if (chatId === targetId) renderThread();
   return item;
 }
 async function runPlan(item) {

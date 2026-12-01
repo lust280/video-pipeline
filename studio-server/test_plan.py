@@ -120,12 +120,14 @@ def test_plan_endpoint_does_not_bill(monkeypatch):
     monkeypatch.setattr(main, "pod_request", unexpected)
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     client = TestClient(main.app)
+    assert client.post("/api/plan", json={"idea": "аноним"}).status_code == 401
+    monkeypatch.setattr(main, "require_user", lambda request: 1)
     empty = client.post("/api/plan", json={})
     assert empty.status_code == 400
     listed = client.get("/api/plan/templates")
     assert listed.status_code == 200
     assert {item["id"] for item in listed.json()["templates"]} == set(TEMPLATES)
-    made = client.post("/api/plan", json={"template": "facade", "idea": "серый дом"})
+    made = client.post("/api/plan", json={"template": "facade", "idea": "серый дом", "seconds": 30})
     assert made.status_code == 200
     plan = made.json()["plan"]
     assert plan["mode"] == "transform"

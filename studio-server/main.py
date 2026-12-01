@@ -333,8 +333,9 @@ def api_plan_templates() -> dict[str, Any]:
 
 @app.post("/api/plan")
 async def api_plan(request: Request) -> dict[str, Any]:
+    require_user(request)
     body = await request.json()
-    idea = str(body.get("idea") or body.get("prompt") or "").strip()
+    idea = str(body.get("idea") or body.get("prompt") or "").strip()[:4000]
     template_id = str(body.get("template") or "").strip() or None
     if not idea and not template_id:
         raise HTTPException(status_code=400, detail="Опиши идею или выбери шаблон.")
