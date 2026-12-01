@@ -189,6 +189,13 @@ def test_exterior_drone_reveal_does_not_select_door_template():
     assert template_plan_for_idea("Пролёт дрона над морем")["template"] is None
 
 
+def test_short_idea_is_not_hidden_inside_a_longer_word():
+    from planner import idea_missing_from_prompt
+    assert idea_missing_from_prompt("сад", "Ремонт фасада дома")
+    assert not idea_missing_from_prompt("Дом", "Покажи дом с улицы")
+    assert not idea_missing_from_prompt("фасад", "Ремонт ФАСАД дома")
+
+
 def test_llm_plan_keeps_user_camera_and_final_instructions(monkeypatch):
     import planner
 

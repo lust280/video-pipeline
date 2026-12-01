@@ -100,6 +100,19 @@ _TIMED_STAGE = re.compile(
 )
 
 
+def idea_missing_from_prompt(idea: str, prompt: str) -> bool:
+    """True when the user's words are not already a whole word or phrase in the plan.
+
+    Case does not matter. A short idea must not match inside a longer word
+    («сад» is not «фасада»).
+    """
+    text = (idea or "").strip()
+    if not text:
+        return False
+    pattern = r"(?<!\w)" + re.escape(text.casefold()) + r"(?!\w)"
+    return re.search(pattern, (prompt or "").casefold()) is None
+
+
 def timed_seconds(prompt: Any) -> int:
     """Length implied by timed stages like '0-5s: ... 30-35s: ...': last end, rounded up to 5 s, capped.
     0 when the prompt has fewer than two timed stages."""
@@ -338,7 +351,7 @@ async def create_plan(
         fallback = template_plan_for_idea(idea, seconds=seconds, mode=mode)
         planned = await llm_plan(idea, fallback)
         plan = planned or fallback
-        if planned and idea.strip() and idea.strip() not in plan["prompt"]:
+        if planned and idea_missing_from_prompt(idea, plan.get("prompt") or ""):
             plan["prompt"] = (idea.strip() + "\n\nУточнения плана, если подходят к запросу: " + plan["prompt"])[:4000]
     implied = timed_seconds(idea) or timed_seconds(plan.get("prompt"))
     if implied and implied > int(plan.get("seconds") or 0):
