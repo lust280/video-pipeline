@@ -379,11 +379,24 @@ def startup() -> None:
     ensure_schema()
     if media_store.storage_enabled():
         asyncio.get_event_loop().create_task(_backfill_archive())
+    # A restart (every deploy, because the disk blocks zero-downtime deploys) must not lose
+    # track of a generation that is still running on the pod.
+    asyncio.get_event_loop().create_task(_track_running_jobs())
+
+
+def _disk_usage_brief() -> dict[str, Any]:
+    try:
+        u = media_store.usage()
+        folder = media_store.media_dir()
+        used = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file()) if folder else 0
+        return {"jobs": u.get("jobs"), "mediaBytes": used, "diskTotalBytes": u.get("totalBytes"), "diskFreeBytes": u.get("freeBytes")}
+    except OSError:
+        return {"error": "unreadable"}
 
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled()}, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled(), **({"usage": _disk_usage_brief()} if media_store.enabled() else {})}, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
@@ -473,6 +486,82 @@ async def _backfill_archive() -> None:
             if result:
                 _record_archive(job_id, result)
         await asyncio.sleep(1800)
+
+
+TRACK_MAX_AGE_HOURS = 6
+TRACK_EVERY_S = 20
+
+
+def _running_jobs() -> list[tuple[str, int, str | None]]:
+    """Jobs the database still shows as unfinished: (id, user id, mode). Recent ones only."""
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, user_id, mode FROM videos WHERE state NOT IN ('done', 'error', 'failed', 'cancelled', 'canceled') "
+                "AND COALESCE(updated_at, started_at, created_at) > NOW() - make_interval(hours => %s) "
+                "ORDER BY created_at DESC LIMIT 50",
+                (TRACK_MAX_AGE_HOURS,),
+            )
+            return [(row[0], int(row[1]), row[2]) for row in cur.fetchall()]
+
+
+async def _track_once() -> int:
+    """Poll the pod for every unfinished job and store the result, even when no phone is watching.
+
+    The pod owns the job. This only re-reads it, so a restarted API simply picks the job up again.
+    A pod that does not answer, or does not know the job, never marks it failed.
+    """
+    jobs = await asyncio.to_thread(_running_jobs)
+    for job_id, uid, mode in jobs:
+        try:
+            if mode == "enhance":
+                video = await asyncio.to_thread(_load_video, uid, job_id)
+                if video:
+                    await _enhance_poll(uid, job_id, video)
+                continue
+            res = await pod_request("GET", "/status/" + job_id)
+            if res.status_code != 200:
+                continue
+            data = res.json()
+            if not isinstance(data, dict):
+                continue
+            await asyncio.to_thread(_update_video_from_status, job_id, data)
+            if data.get("state") == "done":
+                video_res = await pod_request("GET", "/video/" + job_id)
+                if video_res.status_code == 200:
+                    await asyncio.to_thread(_save_pod_video, uid, job_id, video_res.json() or {})
+                    _schedule_archive(job_id, data.get("parts"))
+        except (PodAsleep, httpx.HTTPError, ValueError, HTTPException):
+            continue
+        except Exception:
+            continue
+    return len(jobs)
+
+
+async def _track_running_jobs() -> None:
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await _track_once()
+        except Exception:
+            pass
+        await asyncio.sleep(TRACK_EVERY_S)
+
+
+@app.get("/api/owner/storage")
+def api_owner_storage(request: Request) -> dict[str, Any]:
+    """Disk usage and what is stored where. Owner only."""
+    require_owner(request)
+    out: dict[str, Any] = {"disk": media_store.usage(), "r2": media_store.r2_enabled()}
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FILTER (WHERE state = 'done'), COUNT(*) FILTER (WHERE state = 'done' AND archived_at IS NOT NULL) FROM videos")
+            done, archived = cur.fetchone()
+    out["videos"] = {"done": int(done or 0), "onDisk": int(archived or 0)}
+    root = media_store.media_dir()
+    if root and root.is_dir():
+        out["diskJobs"] = sorted(p.name for p in root.iterdir() if (p / "manifest.json").is_file())
+    return out
 
 
 def _r2_info(job_id: str) -> dict[str, Any] | None:
