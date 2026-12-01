@@ -1,7 +1,16 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments} from './api.js';
+import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
+const AUTONOMY_KEY = 'video-studio-autonomy';
+const PLAN_TEMPLATES = [
+  {id: 'room', label: 'Ремонт комнаты'},
+  {id: 'facade', label: 'Фасад'},
+  {id: 'yard', label: 'Двор'},
+  {id: 'before-after', label: 'Было → стало'},
+  {id: 'door', label: 'Пролёт через дверь'},
+  {id: 'product', label: 'Реклама товара'},
+];
 const DRAFT_KEY = 'video-studio-draft';
 const THEME_KEY = 'video-studio-demo-theme';
 const DURATION_KEY = 'video-studio-duration';
@@ -165,12 +174,15 @@ function displayChatTitle(chat) {
 let sourceItem = null;
 const selectedVideos = new Set();
 
+function videoItems(chat) {
+  return (chat?.items || []).filter(item => item.kind !== 'plan');
+}
 function versionLabel(chat, item) {
-  return 'Версия ' + (chat.items.indexOf(item) + 1);
+  return 'Версия ' + (videoItems(chat).indexOf(item) + 1);
 }
 
 function activeSource() {
-  const items = currentChat()?.items || [];
+  const items = videoItems(currentChat());
   return sourceItem || items.at(-1);
 }
 
@@ -630,6 +642,134 @@ function generationCard(status, id) {
   return wrap;
 }
 
+function creditsForSeconds(seconds) {
+  const value = Math.max(5, Number(seconds) || 5);
+  return Math.max(1, Math.ceil(value / 5));
+}
+function planCostLine(plan) {
+  const clips = plan.clips || creditsForSeconds(plan.seconds);
+  const credits = plan.credits ?? clips;
+  return plan.seconds + ' с · ' + clips + ' × 5 с · ' + creditsLabel(credits) + ' до генерации';
+}
+async function insertPlan(idea, templateId) {
+  const body = {idea: idea || ''};
+  if (templateId) body.template = templateId;
+  else if (selectedMode === 'transform') body.mode = 'transform';
+  const plan = await createPlan(body);
+  let chat = currentChat();
+  if (!chat) {
+    chat = {id: 'chat-' + Date.now().toString(36), title: plan.title, items: []};
+    chats.unshift(chat);
+    chatId = chat.id;
+    try { sessionStorage.setItem(userKey('video-studio-active-chat'), chat.id); } catch {}
+  } else if (!videoItems(chat).length) {
+    chat.title = plan.title;
+  }
+  const item = {
+    id: 'plan-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    kind: 'plan',
+    prompt: idea || plan.title,
+    plan,
+  };
+  chat.items.push(item);
+  saveChats();
+  if (!templateId && $('prompt').value.trim() === (idea || '')) $('prompt').value = '';
+  renderChats();
+  renderThread();
+  return item;
+}
+async function runPlan(item) {
+  const plan = item?.plan;
+  if (!plan?.prompt || item.running) return;
+  item.running = true;
+  saveChats();
+  renderThread();
+  try {
+    await send(plan.prompt, plan.seconds, attachment?.url || null, chatId, plan.mode === 'transform' ? 'transform' : 'video', null);
+    item.done = true;
+  } catch (error) {
+    throw error;
+  } finally {
+    item.running = false;
+    saveChats();
+    renderThread();
+  }
+}
+function renderPlanMessage(item) {
+  const plan = item.plan || {};
+  const user = node('article', 'message user');
+  user.append(node('p', '', item.prompt || plan.title || 'План'));
+  const answer = node('article', 'message assistant');
+  answer.append(node('p', 'version-label', 'План'));
+  if (item.editing) {
+    const title = document.createElement('input');
+    title.value = plan.title || '';
+    title.maxLength = 80;
+    title.setAttribute('aria-label', 'Название плана');
+    const prompt = document.createElement('textarea');
+    prompt.value = plan.prompt || '';
+    prompt.rows = 4;
+    prompt.maxLength = 4000;
+    prompt.setAttribute('aria-label', 'Промпт ролика');
+    const seconds = node('div', 'video-actions');
+    for (const value of [5, 10, 15, 30, 60]) {
+      const chip = button(value + ' с', () => {
+        plan.seconds = value;
+        plan.clips = plan.credits = creditsForSeconds(value);
+        plan.title = title.value.trim() || plan.title;
+        plan.prompt = prompt.value.trim() || plan.prompt;
+        saveChats();
+        renderThread();
+      });
+      if (Number(plan.seconds) === value) chip.setAttribute('aria-current', 'true');
+      seconds.append(chip);
+    }
+    const done = button('Готово', () => {
+      plan.title = title.value.trim() || plan.title;
+      plan.prompt = prompt.value.trim() || plan.prompt;
+      item.editing = false;
+      saveChats();
+      renderThread();
+    });
+    answer.append(title, prompt, seconds, node('p', '', planCostLine(plan)), done);
+  } else {
+    answer.append(node('p', '', plan.title || 'План'));
+    answer.append(node('p', '', planCostLine(plan)));
+    for (const stage of plan.stages || []) answer.append(node('p', '', '· ' + stage));
+    if (plan.frames?.before) answer.append(node('p', '', 'Было: ' + plan.frames.before));
+    if (plan.frames?.after) answer.append(node('p', '', 'Стало: ' + plan.frames.after));
+    const actions = node('div', 'video-actions');
+    const go = button(item.running ? 'Запускаю…' : 'Делать', () => runPlan(item).catch(showGenerationError));
+    go.disabled = Boolean(item.running);
+    const edit = button('Изменить план', () => {
+      item.editing = true;
+      renderThread();
+    });
+    edit.disabled = Boolean(item.running);
+    actions.append(go, edit);
+    answer.append(actions);
+    if (item.done) answer.append(node('p', '', 'Генерация запущена. Кредиты списываются только за ролик.'));
+  }
+  return [user, answer];
+}
+let autonomy = read(AUTONOMY_KEY, 'plan') === 'now' ? 'now' : 'plan';
+function setAutonomy(next) {
+  autonomy = next === 'now' ? 'now' : 'plan';
+  write(AUTONOMY_KEY, autonomy);
+  $('autonomy-plan')?.setAttribute('aria-pressed', String(autonomy === 'plan'));
+  $('autonomy-now')?.setAttribute('aria-pressed', String(autonomy === 'now'));
+}
+function mountPlanTemplates(container) {
+  if (!container) return;
+  container.replaceChildren();
+  for (const template of PLAN_TEMPLATES) {
+    container.append(button(template.label, () => {
+      setPlusMenu(false);
+      setMenu(false);
+      insertPlan($('prompt').value.trim(), template.id).catch(error => announce(error.message));
+    }));
+  }
+}
 function renderThread() {
   const thread = $('thread');
   const chat = session.user ? currentChat() : null;
@@ -641,7 +781,7 @@ function renderThread() {
     overview.setAttribute('aria-label', 'Версии ролика');
     overview.append(node('h1', '', displayChatTitle(chat)));
     const links = node('div', 'video-actions');
-    for (const item of chat.items) {
+    for (const item of videoItems(chat)) {
       const link = node('a', '', versionLabel(chat, item));
       link.href = '#result-' + encodeURIComponent(item.id);
       links.append(link);
@@ -650,6 +790,10 @@ function renderThread() {
     thread.append(overview);
   }
   for (const item of chat?.items || []) {
+    if (item.kind === 'plan') {
+      thread.append(...renderPlanMessage(item));
+      continue;
+    }
     const user = node('article','message user');
     user.append(node('p','',item.prompt));
     if (item.image) {
@@ -877,9 +1021,13 @@ $('composer').onsubmit = async event => {
   $('send').disabled = true;
   announce();
   try {
-    const source = activeSource();
-    await send(prompt, selectedSeconds, attachment?.url || source?.image || null, chatId, selectedMode, source);
-    if (sourceItem === source) selectSource(null);
+    if (sourceItem) {
+      await send(prompt, selectedSeconds, attachment?.url || sourceItem.image || null, chatId, selectedMode, sourceItem);
+      selectSource(null);
+    } else {
+      const item = await insertPlan(prompt);
+      if (item && autonomy === 'now') await runPlan(item);
+    }
 
   } catch (error) { showGenerationError(error); }
   finally { pending = false; $('send').disabled = false; }
@@ -1329,9 +1477,16 @@ async function initialize() {
   renderChats();
   renderThread();
   for (const item of chats.flatMap(chat => chat.items)) {
-    if (!item.deleted && !videos.has(item.id)) track(item.id);
+    if (item.kind === 'plan' || item.deleted || videos.has(item.id)) continue;
+    track(item.id);
   }
 }
+setAutonomy(autonomy);
+$('autonomy-plan').onclick = () => setAutonomy('plan');
+$('autonomy-now').onclick = () => setAutonomy('now');
+mountPlanTemplates($('plan-templates'));
+mountPlanTemplates($('plus-templates'));
+mountPlanTemplates($('burger-templates'));
 initialize().catch(error => announce(error.message));
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});

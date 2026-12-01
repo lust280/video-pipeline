@@ -120,6 +120,16 @@ export async function listPayments() {
   return Array.isArray(data?.payments) ? data.payments : [];
 }
 
+export async function createPlan(body) {
+  const data = await request('/plan', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    retries: 0,
+  });
+  if (!data?.plan?.prompt) throw new Error('Не удалось составить план.');
+  return data.plan;
+}
+
 export async function getMe() {
   const data = await request('/me');
   return data || {user: null, credits: 0, packs: []};

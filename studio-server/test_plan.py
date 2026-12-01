@@ -1,0 +1,134 @@
+import asyncio
+import os
+
+import httpx
+from fastapi.testclient import TestClient
+
+import main
+from main import credit_cost
+from planner import TEMPLATES, create_plan, credits_for, snap_seconds
+
+
+def test_plan_cost_matches_generation_rule():
+    for seconds in (5, 10, 15, 30, 60):
+        assert credits_for(seconds) == credit_cost(seconds)
+        assert snap_seconds(seconds) == seconds
+    assert snap_seconds(7) == 5
+    assert snap_seconds(12) == 10
+    assert snap_seconds("nope") == 10
+
+
+def test_plan_without_llm_key(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("template planner must not call the network")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fail)
+    plan = asyncio.run(create_plan(idea="Сними ремонт комнаты на кухне"))
+    assert plan["source"] == "template"
+    assert plan["template"] == "room"
+    assert plan["mode"] == "transform"
+    assert plan["pipeline"] == "clip"
+    assert plan["director"] == {"available": False, "mode": "director"}
+    assert plan["credits"] == plan["clips"] == credit_cost(plan["seconds"])
+    assert plan["frames"]["before"] and plan["frames"]["after"]
+    assert len(plan["stages"]) >= 2
+
+    door = asyncio.run(create_plan(template_id="door"))
+    assert door["template"] == "door"
+    assert door["seconds"] == 5
+    assert door["credits"] == 1
+    assert door["mode"] == "video"
+
+
+def test_plan_uses_llm_when_key_is_set(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "cheap-test")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    seen = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": """
+                {"title":"Светлая кухня","seconds":15,"stages":["Было","Стало"],
+                 "before":"Старая кухня","after":"Новая кухня",
+                 "prompt":"Кухня до и после ремонта","mode":"director"}
+            """}}]}
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, headers, json):
+            seen["url"] = url
+            seen["auth"] = headers["Authorization"]
+            seen["model"] = json["model"]
+            return Response()
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    plan = asyncio.run(create_plan(idea="Обнови кухню"))
+    assert seen["url"] == "https://llm.example/v1/chat/completions"
+    assert seen["auth"] == "Bearer test-key"
+    assert seen["model"] == "cheap-test"
+    assert plan["source"] == "llm"
+    assert plan["title"] == "Светлая кухня"
+    assert plan["seconds"] == 15
+    assert plan["credits"] == 3
+    assert plan["mode"] == "transform"
+    assert plan["pipeline"] == "clip"
+    assert "test-key" not in str(plan)
+
+
+def test_plan_falls_back_when_llm_fails(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    plan = asyncio.run(create_plan(idea="Реклама товара на столе"))
+    assert plan["source"] == "template"
+    assert plan["template"] == "product"
+    assert plan["credits"] == credit_cost(plan["seconds"])
+
+
+def test_plan_endpoint_does_not_bill(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("planning must not touch the database or the GPU")
+
+    monkeypatch.setattr(main, "connect", unexpected)
+    monkeypatch.setattr(main, "pod_request", unexpected)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    client = TestClient(main.app)
+    empty = client.post("/api/plan", json={})
+    assert empty.status_code == 400
+    listed = client.get("/api/plan/templates")
+    assert listed.status_code == 200
+    assert {item["id"] for item in listed.json()["templates"]} == set(TEMPLATES)
+    made = client.post("/api/plan", json={"template": "facade", "idea": "серый дом"})
+    assert made.status_code == 200
+    plan = made.json()["plan"]
+    assert plan["mode"] == "transform"
+    assert plan["credits"] == credit_cost(plan["seconds"])
+    assert plan["pipeline"] == "clip"
+    assert os.environ.get("LLM_API_KEY", "") != "sk-live"

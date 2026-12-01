@@ -190,6 +190,8 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 /* :has may miss; JS toggles hidden on the chip, keep tools visible only when a chip shows via JS class */
 .composer-tools.is-empty { display: none; }
 .chip { display: inline-flex; align-items: center; min-height: 30px; padding: 0 10px; border-radius: 999px; background: var(--active); color: var(--ink); font-size: .78rem; font-weight: 600; }
+.chip[aria-pressed=false] { background: var(--soft); }
+.message.assistant input, .message.assistant textarea { width: 100%; box-sizing: border-box; background: var(--soft); border: 0; border-radius: 10px; padding: 8px 10px; color: inherit; font: inherit; }
 .chip:hover { filter: brightness(1.05); }
 
 .plus-wrap { position: relative; }

@@ -37,6 +37,10 @@
       </div>
       <div class="side-scroll">
         <section>
+          <h2>План</h2>
+          <div class="examples" id="burger-templates"></div>
+        </section>
+        <section>
           <h2>Чаты роликов</h2>
           <ul id="chats"></ul>
         </section>
@@ -98,7 +102,10 @@
             <button class="icon-button" id="remove-attachment" type="button" aria-label="Убрать фото"><svg><use href="#i-close"/></svg></button>
           </div>
           <textarea id="prompt" aria-label="Описание видео" placeholder="Опиши видео, которое хочешь…" rows="2" maxlength="4000" required></textarea>
+          <div class="examples" id="plan-templates"></div>
           <div class="composer-tools">
+            <button type="button" id="autonomy-plan" class="chip" aria-pressed="true">Сначала покажи план</button>
+            <button type="button" id="autonomy-now" class="chip" aria-pressed="false">Сразу делай</button>
             <button type="button" id="mode-chip" class="chip" hidden></button>
             <button type="button" id="duration-chip" class="chip" hidden></button>
           </div>
@@ -112,6 +119,8 @@
                   <button type="button" role="menuitemradio" data-mode="video" aria-checked="true">Обычное видео</button>
                   <button type="button" role="menuitemradio" data-mode="transform" aria-checked="false">Было → Стало</button>
                 </div>
+                <p class="plus-label">Шаблоны плана</p>
+                <div id="plus-templates"></div>
                 <p class="plus-label" id="duration-label">Длина ролика</p>
                 <div class="duration-options" role="group" aria-labelledby="duration-label">
                   <button type="button" role="menuitemradio" data-seconds="5" aria-checked="true">5 с</button>

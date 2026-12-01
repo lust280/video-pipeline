@@ -23,6 +23,7 @@ from costs import (
     gpu_seconds_from_status,
     summarize_days,
 )
+from planner import TEMPLATES, create_plan
 
 import httpx
 import psycopg
@@ -318,6 +319,29 @@ def startup() -> None:
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {"ok": True, "public_base": PUBLIC_BASE_URL}
+
+
+@app.get("/api/plan/templates")
+def api_plan_templates() -> dict[str, Any]:
+    return {
+        "templates": [
+            {"id": key, "label": item["label"], "mode": item["mode"], "seconds": item["seconds"]}
+            for key, item in TEMPLATES.items()
+        ]
+    }
+
+
+@app.post("/api/plan")
+async def api_plan(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    idea = str(body.get("idea") or body.get("prompt") or "").strip()
+    template_id = str(body.get("template") or "").strip() or None
+    if not idea and not template_id:
+        raise HTTPException(status_code=400, detail="Опиши идею или выбери шаблон.")
+    mode = body.get("mode") if body.get("mode") in {"video", "transform"} else None
+    seconds = body.get("seconds")
+    plan = await create_plan(idea=idea, template_id=template_id, seconds=seconds, mode=mode)
+    return {"plan": plan}
 
 
 @app.get("/auth/google")
