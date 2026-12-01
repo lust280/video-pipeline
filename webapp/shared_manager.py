@@ -20,6 +20,7 @@ from .manifest import ManifestError
 from .renovation import fixed_camera_manifest, reference_frames, save_reference_frames
 from .shared_jobs import SharedJobs
 from .shared_video import SharedSeedVRChunks, SharedVideo
+from .wan_chat import render_wan
 from .vast import VastError, check_config, run_vast
 
 log = logging.getLogger(__name__)
@@ -157,6 +158,8 @@ class SharedJobManager(JobManager):
                     job.duration_s = restore(source, output, settings, job.id, manifest["width"],
                                              manifest["fps"], progress, publish,
                                              storage=SharedSeedVRChunks(self.videos), endpoint=endpoint)
+            elif job.backend == "wan":
+                render_wan(manifest, output, settings, job.id, progress, publish)
             elif job.backend == "preview":
                 render_preview(manifest, output, settings, progress, publish)
             else:
@@ -183,7 +186,9 @@ class SharedJobManager(JobManager):
             publish(True)
             video_key = self.videos.save(job.id, output)
             job.state, job.message, job.progress = DONE, "Done", 1.0
-            if job.backend != "seedvr" and not manifest.get("finish_width"):
+            if job.backend == "wan":
+                job.duration_s = manifest["duration"]
+            elif job.backend != "seedvr" and not manifest.get("finish_width"):
                 job.duration_s = manifest["brief"]["length_s"]
         except Exception as exc:
             if self.stopping.is_set():

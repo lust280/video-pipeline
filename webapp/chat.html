@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Studio</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101014;color:#eee}
+*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #2d2b37;padding:1rem clamp(1rem,5vw,4rem);font-weight:750}
+main{width:min(760px,100%);margin:auto;min-height:calc(100dvh - 57px);display:flex;flex-direction:column;padding:1rem}
+h1{font-size:clamp(1.7rem,5vw,2.4rem);letter-spacing:-.04em;margin:1.75rem 0 .4rem}
+.muted{color:#aeabbc}#thread{flex:1;display:grid;align-content:start;gap:.8rem;margin:1.2rem 0}
+.message{border:1px solid #33303e;border-radius:1.1rem;padding:1rem;background:#1a1922;overflow-wrap:anywhere;white-space:pre-wrap}
+.user{justify-self:end;max-width:90%;background:#272136}video{display:block;width:100%;max-height:58vh;background:#08080b;border-radius:.7rem;margin:.75rem 0}
+progress{width:100%;accent-color:#cdb4fa}form{position:sticky;bottom:0;display:grid;gap:.6rem;background:#18171e;padding:.9rem;border:1px solid #3b3748;border-radius:1rem;margin-top:auto}
+textarea,select{background:#121116;color:inherit;border:1px solid #464151;border-radius:.55rem;padding:.65rem;font:inherit;width:100%}
+textarea{resize:vertical;min-height:4rem}button,a.download{background:#ddc8fa;color:#21182c;padding:.6rem .9rem;border:0;border-radius:.55rem;font:inherit;font-weight:650;cursor:pointer;text-decoration:none}
+button:disabled{opacity:.5;cursor:default}.row{display:flex;gap:.7rem;align-items:center;justify-content:space-between;flex-wrap:wrap}
+label{display:grid;gap:.3rem}.mode{min-width:min(100%,14rem)}[hidden]{display:none!important}.stop{background:#332c3d;color:#fff}
+.error{color:#ffc3ba;margin:0}
+</style>
+</head>
+<body>
+<header>Video Studio</header>
+<main>
+<section id="welcome"><h1>Какой ролик создаём?</h1><p class="muted">Опиши сцену и прикрепи опорные кадры для Wan 2.2.</p></section>
+<div id="thread" role="log" aria-live="polite"></div>
+<form id="composer">
+<label for="prompt">Описание ролика</label>
+<textarea id="prompt" maxlength="2500" required placeholder="Например, ремонт современной пекарни с одного ракурса"></textarea>
+<div class="row">
+<label class="mode">Модель<select id="mode"><option value="wan">Wan 2.2 · RunPod</option><option value="preview">Черновик · CPU</option></select></label>
+<button id="send" type="submit">Создать ролик</button>
+</div>
+<label id="frames-label">Опорные кадры в порядке сцен
+<input id="frames" type="file" accept="image/jpeg,image/png,image/webp" multiple>
+<small class="muted" id="frame-order">От 2 до 9 файлов, до 1 МБ каждый.</small></label>
+<p id="error" class="error" role="alert" hidden></p>
+</form>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const form = get('composer'), mode = get('mode'), frames = get('frames');
+const memoryKey = 'video-studio-chat-v1';
+let messages = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(memoryKey) || '[]');
+  if (Array.isArray(saved)) messages = saved.filter(item => item && typeof item.prompt === 'string' && /^[a-z0-9]+$/i.test(item.id));
+} catch {}
+let busy = false;
+const save = () => { try { localStorage.setItem(memoryKey, JSON.stringify(messages)); } catch {} };
+async function api(url, data) {
+  const response = await fetch(url, data === undefined ? undefined : {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(typeof result.detail === 'string' ? result.detail : 'Проверь данные запроса.');
+  return result;
+}
+function add(parent, name, content, className) {
+  const el = document.createElement(name);
+  if (className) el.className = className;
+  if (content) el.textContent = content;
+  parent.append(el);
+  return el;
+}
+function message(prompt) {
+  get('welcome').hidden = true;
+  const thread = get('thread');
+  add(thread, 'div', prompt, 'message user');
+  const box = add(thread, 'section', null, 'message');
+  box.scrollIntoView({block:'end'});
+  return box;
+}
+async function track(id, box) {
+  const status = add(box, 'div', 'Ожидание…');
+  const bar = add(box, 'progress');
+  bar.max = 1;
+  const stop = add(box, 'button', 'Отменить', 'stop');
+  stop.onclick = async () => {
+    stop.disabled = true;
+    try { await api('/api/jobs/' + id + '/cancel', {}); }
+    catch (error) { stop.disabled = false; status.textContent = error.message; }
+  };
+  let failures = 0;
+  try {
+    for (;;) {
+      let job;
+      try { job = await api('/api/jobs/' + id); failures = 0; }
+      catch (error) {
+        if (++failures >= 3) throw error;
+        status.textContent = 'Переподключение…';
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        continue;
+      }
+      status.textContent = job.error || job.message;
+      bar.value = job.progress || 0;
+      if (job.state === 'done') {
+        status.textContent = 'Ролик готов';
+        const video = add(box, 'video');
+        video.controls = true; video.playsInline = true; video.preload = 'metadata';
+        video.src = '/api/jobs/' + id + '/video';
+        const link = add(box, 'a', 'Скачать MP4', 'download');
+        link.href = '/api/jobs/' + id + '/video?download=1'; link.download = '';
+        return;
+      }
+      if (['error','cancelled'].includes(job.state)) return;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  } finally { stop.remove(); bar.remove(); }
+}
+function refresh() {
+  get('frames-label').hidden = mode.value !== 'wan';
+  get('send').disabled = mode.disabled = frames.disabled = busy;
+}
+mode.onchange = refresh;
+frames.onchange = () => {
+  get('frame-order').textContent = [...frames.files].map((file, i) => (i + 1) + '. ' + file.name).join(' · ') || 'От 2 до 9 файлов, до 1 МБ каждый.';
+};
+const encode = file => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.split(',')[1]);
+  reader.onerror = () => reject(Error('Не удалось прочитать опорный кадр.'));
+  reader.readAsDataURL(file);
+});
+form.onsubmit = async event => {
+  event.preventDefault();
+  if (busy) return;
+  const prompt = get('prompt').value.trim(), files = [...frames.files], wan = mode.value === 'wan';
+  const error = get('error');
+  error.hidden = true;
+  if (!prompt || (wan && (files.length < 2 || files.length > 9 || files.some(file => file.size > 1000000)))) {
+    error.textContent = 'Введи описание и, для Wan, приложи 2–9 кадров до 1 МБ каждый.';
+    error.hidden = false;
+    return;
+  }
+  busy = true; refresh();
+  const box = message(prompt);
+  try {
+    const job = wan
+      ? await api('/api/chat/wan', {prompt, frames:await Promise.all(files.map(encode))})
+      : await api('/api/jobs', {manifest:prompt, backend:'preview'});
+    messages.push({id:job.id, prompt}); save();
+    if (get('prompt').value.trim() === prompt) get('prompt').value = '';
+    frames.value = ''; frames.onchange();
+    await track(job.id, box);
+  } catch (error) { add(box, 'p', error.message, 'error'); }
+  finally { busy = false; refresh(); }
+};
+refresh();
+const restored = messages.map(item => {
+  const box = message(item.prompt);
+  return track(item.id, box).catch(error => add(box, 'p', error.message, 'error'));
+});
+if (restored.length) {
+  busy = true; refresh();
+  Promise.allSettled(restored).finally(() => { busy = false; refresh(); });
+}
+</script>
+</body>
+</html>

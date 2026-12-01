@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+
 import hmac
 import json
 import logging
@@ -22,6 +23,7 @@ from .config import WEBAPP_DIR, get_settings
 from .shared_manager import SharedJobManager, create_job_manager
 from .manifest import ManifestError, default_manifest, load_and_normalize, to_director_manifest
 from .planner import plan_video
+from .wan_chat import prepare_wan_job
 from .vast import VastClient, VastError, check_config
 
 log = logging.getLogger("video-pipeline")
@@ -299,9 +301,26 @@ def api_video(job_id: str, download: int = 0):
     return FileResponse(p, media_type="video/mp4")  # inline, Range-capable for the <video> element
 
 
+class WanChatRequest(BaseModel):
+    prompt: str = Field(max_length=2500)
+    frames: list[str] = Field(min_length=2, max_length=9)
+
+
+@app.post("/api/chat/wan", status_code=202)
+def api_create_wan_chat_job(req: WanChatRequest):
+    if not isinstance(jobs, SharedJobManager):
+        raise HTTPException(503, "Wan requires the shared render worker.")
+    try:
+        manifest, frames = prepare_wan_job(req.prompt, req.frames)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    job = jobs._create(manifest, "wan", frames)
+    return job.public()
+
+
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(WEBAPP_DIR / "chat.html", headers={"Cache-Control": "no-store"})
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
