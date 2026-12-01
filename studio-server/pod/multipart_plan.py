@@ -80,6 +80,16 @@ WAN_NEG_EXTRA = (
     "house changing shape, windows moving, camera zoom, jump cut, morphing, workers walking back and forth idle, "
     "people standing around doing nothing"
 )
+# Put on every clip EXCEPT the last drone shot. Wan treats "do not show: drone..."
+# in the *positive* prompt as something to generate, so the ban belongs in the negative.
+WAN_NEG_AERIAL = (
+    ", drone, aerial shot, bird's-eye, overhead camera, camera rising, "
+    "camera pulling back, crane shot, orbit, flyover, camera tilt"
+)
+WAN_NEG_CLIP1 = (
+    WAN_NEG_AERIAL + ", camera movement, zoom, finished house, new roof, green lawn, "
+    "fresh paint, clean driveway, pushing in, pullback"
+)
 
 
 def is_exterior(text: str) -> bool:
@@ -352,24 +362,38 @@ def build_timed_plan(prompt: str, n_clips: int, clip_s: float = 5.0) -> dict | N
         first_of_seg = i == 0 or seg_of_clip[i - 1] != k
         drone = bool(DRONE_RE.search(seg["text"]))
         parts = []
-        if header:
-            parts.append(header)
         if drone:
+            # Last shot may keep style notes from the header (daylight, no people).
+            if header:
+                parts.append(header)
             parts.append("FINAL SHOT. Real aerial drone shot: the camera rises up and pulls back smoothly over the finished house, "
                          "revealing the roof, yard and street from above; nothing on the house changes. " + seg["text"])
         elif k == 0 and seg["start"] == 0:
-            parts.append(f"THIS PART (0-{seg['end']} s) is the STARTING STATE, nothing gets repaired yet, "
-                         f"almost static shot with a very slow push-in: {seg['text']}")
+            # Do NOT paste the story header ("restores itself") or a "NOT YET" list of later
+            # stages. Wan I2V will generate whatever is written in the positive prompt,
+            # including text after "do not show".
+            parts.append(
+                f"Locked tripod, eye-level front camera, no movement, no push-in, no pull-back, no tilt. "
+                f"THIS PART (0-{seg['end']} s) is the STARTING STATE only, almost a still photograph: "
+                f"{seg['text']}. Nothing is repaired, cleaned, painted, or replaced. "
+                f"The camera must not rise, pull back, orbit, or fly. No drone, no aerial, no bird's-eye view."
+            )
         else:
+            # Short geometry lock, not the "restores itself" story header.
+            parts.append("Fixed eye-level front camera, same framing as the previous frame, same house geometry, photorealistic natural daylight.")
             parts.append(f"THIS PART ({seg['start']}-{seg['end']} s) shows ONLY this change, completed by the end of the part: {seg['text']}")
-            parts.append("Fixed camera, same framing as the previous frame. Only the element named above changes; "
-                         "everything else stays pixel-identical.")
-        if start_state:
-            parts.append("Start state (still true for every element not changed yet): " + start_state)
+            parts.append("Only the element named above changes; everything else stays pixel-identical.")
+        # Do not dump the full wrecked start-state on later clips — that caused elements to revert.
         if done:
             parts.append("ALREADY DONE and must stay exactly as is, never reverted or redone: " + " | ".join(done))
-        if later and not drone:
-            parts.append("NOT YET, do not show: " + " | ".join(later))
+        if later and not drone and not (k == 0 and seg['start'] == 0):
+            later_labels = []
+            for t in later:
+                if DRONE_RE.search(t):
+                    later_labels.append("any drone or aerial camera move")
+                else:
+                    later_labels.append(t.split(".")[0].strip()[:120])
+            parts.append("Later stages are not in this part: " + " | ".join(later_labels))
         if no_people:
             parts.append("No people, no workers, no figures anywhere.")
         if not first_of_seg and not drone:
@@ -378,12 +402,21 @@ def build_timed_plan(prompt: str, n_clips: int, clip_s: float = 5.0) -> dict | N
     neg_extra = ", element reverting, undoing finished work, repainting, change outside the named element, grass on driveway, flowers on path"
     if no_people:
         neg_extra += ", people, person, worker, workers, human figure, crowd"
+    clip_negatives = []
+    for i, k in enumerate(seg_of_clip):
+        if DRONE_RE.search(segs[k]["text"]):
+            clip_negatives.append("")
+        elif k == 0 and segs[k]["start"] == 0:
+            clip_negatives.append(WAN_NEG_CLIP1)
+        else:
+            clip_negatives.append(WAN_NEG_AERIAL)
     first = segs[0]["text"]
     return {
         "image_prompt": ((header + " ") if header else "") + first + ". " + (OUTDOOR_SUFFIX if is_exterior(prompt) else ""),
         "negative_image": ("people, person, worker, " if no_people else "") + "CGI, 3d render, cartoon, text, watermark"
                           + (", interior, indoor room" if is_exterior(prompt) else ""),
         "clip_prompts": clips,
+        "clip_negatives": clip_negatives,
         "stage_of_clip": [f"{segs[k]['start']}-{segs[k]['end']}" for k in seg_of_clip],
         "wan_negative_extra": WAN_NEG_EXTRA + neg_extra,
         "lock": header,

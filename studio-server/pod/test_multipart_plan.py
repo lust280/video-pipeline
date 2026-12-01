@@ -21,7 +21,7 @@ def test_each_clip_gets_only_its_own_segment():
     assert plan["stage_of_clip"] == ["0-5", "5-10", "10-15", "15-20", "20-25", "25-30", "30-35"]
     roof = plan["clip_prompts"][2]
     assert "THIS PART (10-15 s)" in roof and "new dark grey shingle roof" in roof.split("NOT YET")[0].split("ALREADY DONE")[0]
-    assert "NOT YET" in roof and "drone" in roof.split("NOT YET")[1]
+    assert "Later stages" in roof and "drone" in roof.split("Later stages")[1]
     assert "ALREADY DONE" in roof and "trash disappears" in roof
     assert "every clip repeats the whole prompt" not in roof
 
@@ -46,3 +46,29 @@ def test_untimed_prompts_fall_back():
 def test_long_prompt_is_squeezed_but_keeps_the_drone_ending():
     plan = m.build_plan(PROMPT, 6)
     assert plan["stage_of_clip"][-1] == "30-35" and plan["n_final"] == 1
+
+
+def test_clip1_is_static_wreck_without_later_stage_leak():
+    plan = m.build_plan(PROMPT, 7)
+    c0 = plan["clip_prompts"][0]
+    assert "STARTING STATE" in c0 and "wrecked house" in c0
+    assert "Locked tripod" in c0 and "no push-in" in c0
+    assert "restores itself" not in c0
+    assert "rises up" not in c0 and "aerial view of the finished" not in c0
+    assert "poured concrete" not in c0 and "NOT YET, do not show:" not in c0
+    assert "drone" not in c0.lower() or "no drone" in c0.lower()
+    negs = plan["clip_negatives"]
+    assert len(negs) == 7
+    assert "drone" in negs[0] and "aerial" in negs[0] and "finished house" in negs[0]
+    assert all("drone" in n and "aerial" in n for n in negs[:-1])
+    assert "drone" not in (negs[6] or "") and "aerial" not in (negs[6] or "")
+
+
+def test_middle_clips_do_not_spell_out_the_drone_move():
+    plan = m.build_plan(PROMPT, 7)
+    roof = plan["clip_prompts"][2]
+    assert "new dark grey shingle roof" in roof
+    assert "rises up and pulls back" not in roof
+    assert "aerial view of the finished" not in roof
+    assert "restores itself" not in roof
+    assert "Start state (still true" not in roof

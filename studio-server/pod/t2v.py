@@ -186,6 +186,31 @@ NEG_MOTION = (
     "jitter, flicker, morphing, deformed, extra limbs, watermark, text, subtitles"
 )
 
+# Wan's default negative includes 静态/still/frozen so clips do not freeze. That fights
+# a locked first-stage shot, so those tokens are stripped for the start-state clip only.
+_STATIC_NEG_RE = re.compile(
+    r"(静态|静止不动的画面|静止|still image|frozen|no motion)\s*,?\s*",
+    re.I,
+)
+
+
+def _neg_motion_allow_static(text: str) -> str:
+    return _STATIC_NEG_RE.sub("", text or "").strip(" ,")
+
+
+def _i2v_negative_for_clip(plan: dict | None, index: int) -> str | None:
+    if not plan:
+        return None
+    text = NEG_MOTION
+    negs = plan.get("clip_negatives") or []
+    start_state = bool(plan.get("stage_of_clip") and str(plan["stage_of_clip"][0]).startswith("0-"))
+    if index == 0 and start_state:
+        text = _neg_motion_allow_static(NEG_MOTION)
+    extra = plan.get("wan_negative_extra") or ""
+    clip_extra = negs[index] if index < len(negs) else ""
+    return text + extra + (clip_extra or "")
+
+
 STYLES = {
     "vivid": {
         "image_suffix": (
@@ -317,6 +342,7 @@ def wait_workflow(pid: str, timeout: int = 900) -> dict:
         jid = current_job_id()
         if is_canceled(jid):
             raise JobCanceled(jid or "")
+        heartbeat_job()
         try:
             hist = _http_json(COMFY + "/history/" + pid, timeout=30)
         except Exception:
@@ -1295,6 +1321,7 @@ def finish_video(src: Path, dest: Path, style: str = "vivid", on_progress=None) 
                 last_emit = now_t
             if rc is not None:
                 break
+            heartbeat_job()
             time.sleep(1)
         stdout, stderr = proc.communicate(timeout=5)
     finally:
@@ -2036,11 +2063,11 @@ def run_pipeline(
             expanded["motion_prompt"] = plan["clip_prompts"][0]
             expanded["continuations"] = plan["clip_prompts"][1:]
             expanded["source"] = "multipart-" + plan.get("source", "heuristic")
-            result["plan"] = {k: plan[k] for k in ("stages", "alloc", "n_final", "stage_of_clip", "lock")}
+            result["plan"] = {k: plan[k] for k in ("stages", "alloc", "n_final", "stage_of_clip", "lock") if k in plan}
             (work / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2))
             (work / "expanded.json").write_text(json.dumps(expanded, ensure_ascii=False, indent=2))
             log(f"  multipart plan: stages={plan['stages']} alloc={plan['alloc']} final_clips={plan['n_final']}")
-        i2v_negative = (NEG_MOTION + plan["wan_negative_extra"]) if plan else None
+        i2v_negative = None  # chosen per clip in the I2V loop
 
         # 2. First frame
         if image:
@@ -2118,7 +2145,8 @@ def run_pipeline(
             t0 = now()
             clip_seed = seed + i * 17
             prefix = f"t2v/{job_id}_clip{i+1}"
-            graph = wf_i2v(start_name, motions[i], prefix, clip_seed, width, height, FRAMES, steps=steps, negative=i2v_negative)
+            graph = wf_i2v(start_name, motions[i], prefix, clip_seed, width, height, FRAMES, steps=steps,
+                           negative=_i2v_negative_for_clip(plan, i))
             pid = submit_workflow(graph, prefix)
             item = wait_workflow(pid, timeout=900)
             files = outputs_to_files(item)
@@ -2328,6 +2356,31 @@ def _load_job(job_id: str) -> dict | None:
 
 RESTART_ERROR = "Сервер перезапускался, попробуй ещё раз"
 _TERMINAL_JOB_STATES = {"done", "error", "canceled", "cancelled"}
+
+
+def heartbeat_job(interval: float = 20.0) -> None:
+    """Bump updated_at while a job is waiting on Comfy or ffmpeg, so the app
+    does not treat a 3–4 minute I2V clip as a stall and the idle watchdog
+    does not see a stale job.json."""
+    jid = current_job_id()
+    if not jid:
+        return
+    nowt = time.time()
+    last = getattr(_ctx, "hb_at", 0.0)
+    if nowt - last < interval:
+        return
+    _ctx.hb_at = nowt
+    job = _load_job(jid)
+    if not job:
+        return
+    state = str(job.get("state") or job.get("status") or "").lower()
+    if state in _TERMINAL_JOB_STATES:
+        return
+    job["updated"] = nowt
+    job["updated_at"] = int(nowt)
+    _save_job(job)
+
+
 
 
 def _iter_stored_jobs() -> list[tuple[str, Path]]:
