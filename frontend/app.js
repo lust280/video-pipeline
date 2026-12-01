@@ -329,7 +329,8 @@ function showChat(id) {
   if (!desktop.matches) setMenu(false);
   renderThread();
   renderChats();
-  scrollTo({top:document.documentElement.scrollHeight, behavior:'instant'});
+  const scrollArea = desktop.matches ? document.scrollingElement : $('feed');
+  scrollArea.scrollTop = scrollArea.scrollHeight;
 }
 $('new-chat').onclick = () => {
   showChat(null);
