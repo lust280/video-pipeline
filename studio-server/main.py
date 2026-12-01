@@ -1152,6 +1152,8 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
             pass
         except Exception:
             pass
+    # The cancelled task can return while upload_file is still in a worker thread.
+    await media_store.wait_writes(job_id)
     media_store.remove(job_id)
     store = media_store.r2_store()
     if store:

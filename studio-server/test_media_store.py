@@ -1,7 +1,9 @@
 import asyncio
 import json
+import threading
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 import main
@@ -337,6 +339,40 @@ def test_cancelled_archive_does_not_write_a_manifest(tmp_path, monkeypatch):
     ))
     assert result is None
     assert not (tmp_path / "j1" / "manifest.json").exists()
+
+
+def test_delete_waits_for_an_upload_the_cancel_did_not_stop():
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    order = []
+
+    def upload(*_args):
+        order.append("upload-start")
+        started.set()
+        assert release.wait(timeout=2)
+        order.append("upload-end")
+
+    async def go():
+        work = asyncio.create_task(media_store._r2_write("j-race", upload))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+        order.append("cancelled")
+        assert "upload-end" not in order
+        release.set()
+        await media_store.wait_writes("j-race")
+        order.append("deleted")
+
+    try:
+        asyncio.run(go())
+    finally:
+        release.set()
+        media_store._r2_writes.pop("j-race", None)
+    assert order.index("upload-end") < order.index("deleted")
 
 
 def test_forget_cancels_a_running_archive(tmp_path, monkeypatch):

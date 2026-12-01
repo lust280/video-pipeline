@@ -252,6 +252,39 @@ def r2_max_video_bytes() -> int:
 
 UrlFor = Callable[[str], Awaitable[str | None]]
 
+# R2 uploads run in worker threads. Cancelling the archive task does not stop a thread
+# that is already inside upload_file or put_json, so delete waits on these handles.
+_r2_writes: dict[str, set[asyncio.Future]] = {}
+
+
+def _track_write(job_id: str, work: asyncio.Future) -> None:
+    bucket = _r2_writes.setdefault(job_id, set())
+    bucket.add(work)
+
+    def _done(done: asyncio.Future) -> None:
+        current = _r2_writes.get(job_id)
+        if not current:
+            return
+        current.discard(done)
+        if not current:
+            _r2_writes.pop(job_id, None)
+
+    work.add_done_callback(_done)
+
+
+async def _r2_write(job_id: str, fn: Callable[..., Any], *args: Any) -> Any:
+    """Run a mutating R2 call. Cancellation does not abandon the thread."""
+    work = asyncio.create_task(asyncio.to_thread(fn, *args))
+    _track_write(job_id, work)
+    return await asyncio.shield(work)
+
+
+async def wait_writes(job_id: str) -> None:
+    """Block until this job's in-flight R2 uploads finish, including after cancel."""
+    pending = [item for item in _r2_writes.get(job_id, ()) if not item.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
 
 async def _download(client: httpx.AsyncClient, url: str, dest: Path) -> bool:
     tmp = dest.with_name(dest.name + ".part")
@@ -344,7 +377,7 @@ async def archive_job(
         if r2 and not r2_done:
             key = r2_prefix(job_id) + name
             if await asyncio.to_thread(r2.head_size, key) != size:
-                await asyncio.to_thread(r2.upload_file, dest, key, content_type(dest))
+                await _r2_write(job_id, r2.upload_file, dest, key, content_type(dest))
         files[name] = size
         if temp is not None:
             dest.unlink(missing_ok=True)
@@ -385,7 +418,7 @@ async def archive_job(
         os.replace(tmp, job_dir(job_id) / "manifest.json")
     if r2 and not r2_done:
         # Written last: its presence means every object above is already uploaded.
-        await asyncio.to_thread(r2.put_json, r2_prefix(job_id) + "manifest.json", data)
+        await _r2_write(job_id, r2.put_json, r2_prefix(job_id) + "manifest.json", data)
     return data
 
 
