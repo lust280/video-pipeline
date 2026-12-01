@@ -1,155 +1,16 @@
 <!doctype html>
-<html lang="ru" data-theme="light">
+<html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#fafafa">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Video Studio</title>
-  <link rel="icon" href="assets/mascot.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/icon-192.png">
-  <link rel="manifest" href="manifest.json" type="application/manifest+json">
-  <link rel="stylesheet" href="style.css">
-  <script type="module" src="app.js"></script>
+  <style>body{font:1rem system-ui;max-width:32rem;margin:16vh auto;padding:0 1.25rem;color-scheme:light dark}a{color:inherit}</style>
 </head>
 <body>
-  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 8h16M4 16h12"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
-    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/></symbol>
-    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></symbol>
-    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
-    <symbol id="i-play" viewBox="0 0 24 24"><path d="m9 6 10 6-10 6z" fill="currentColor" stroke="none"/></symbol>
-    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="var(--sidebar)"/><circle cx="15" cy="17" r="2" fill="var(--sidebar)"/></symbol>
-    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5 9.5 17 19 7"/></symbol>
-    <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="2"/><circle cx="8.5" cy="11.5" r="1.5"/><path d="m21 16-5.5-5.5L9 17"/></symbol>
-    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol>
-  </svg>
-  <div class="shell" id="shell">
-    <button class="scrim" id="scrim" type="button" aria-label="Закрыть меню" hidden></button>
-    <aside id="sidebar" aria-label="Боковое меню">
-      <div class="side-top">
-        <div class="side-head">
-          <span class="side-brand">Video Studio</span>
-          <button class="icon-button mobile-close" id="close-menu" type="button" aria-label="Закрыть меню"><svg><use href="#i-close"/></svg></button>
-        </div>
-        <button id="new-chat" class="new-chat" type="button"><svg><use href="#i-plus"/></svg> Новый ролик</button>
-      </div>
-      <div class="side-scroll">
-        <section>
-          <h2>Чаты роликов</h2>
-          <ul id="chats"></ul>
-        </section>
-        <section>
-          <h2>Мои видео</h2>
-          <div class="video-actions gallery-controls">
-            <button type="button" id="select-all-videos" hidden>Выбрать все</button>
-            <button type="button" id="delete-selected-videos" hidden></button>
-          </div>
-          <div class="gallery" id="gallery"></div>
-        </section>
-      </div>
-      <div class="side-footer">
-        <div class="profile"><span class="avatar" aria-hidden="true">Г</span><div><strong>Гость</strong><small>Баланс · —</small></div></div>
-        <button class="settings-button" id="settings-button" type="button"><svg aria-hidden="true"><use href="#i-settings"/></svg> Настройки</button>
-      </div>
-    </aside>
-    <div class="main">
-      <header class="topbar">
-        <button class="icon-button" id="menu-button" aria-label="Меню" aria-controls="sidebar" aria-expanded="false" type="button"><svg><use href="#i-menu"/></svg></button>
-        <div class="brand"><img class="mascot" src="assets/mascot.svg" width="32" height="32" alt=""><span>Video Studio</span></div>
-        <span></span>
-      </header>
-      <main class="feed" id="feed">
-        <section class="welcome" id="welcome" aria-labelledby="welcome-title">
-          <img class="mascot" src="assets/mascot.svg" width="96" height="96" alt="">
-          <h1 id="welcome-title">Что снимем сегодня?</h1>
-          <div class="examples" id="examples">
-            <button type="button">Ремонт кирпичной пекарни</button>
-            <button type="button">Пролёт над цветущим садом</button>
-            <button type="button">Жизнь ночного города</button>
-            <button type="button">Уютная кухня до и после</button>
-          </div>
-        </section>
-        <div id="thread" class="thread" role="log" aria-live="polite"></div>
-      </main>
-      <div class="composer-wrap">
-        <form class="composer" id="composer">
-          <div class="source-selection" id="source-selection" hidden>
-            <span id="source-label"></span>
-            <button class="chip" type="button" id="clear-source">К последней версии</button>
-            <small>Будет создана новая версия по описанию.</small>
-          </div>
-          <div id="attachment" class="attachment" hidden>
-            <img id="attachment-thumb" alt=""><span id="attachment-name"></span>
-            <button class="icon-button" id="remove-attachment" type="button" aria-label="Убрать фото"><svg><use href="#i-close"/></svg></button>
-          </div>
-          <textarea id="prompt" aria-label="Описание видео" placeholder="Опиши видео, которое хочешь…" rows="2" maxlength="4000" required></textarea>
-          <div class="composer-tools">
-            <button type="button" id="mode-chip" class="chip" hidden></button>
-            <button type="button" id="duration-chip" class="chip" hidden></button>
-          </div>
-          <div class="composer-actions">
-            <div class="plus-wrap">
-              <button class="icon-button" id="attach" type="button" title="Ещё" aria-label="Прикрепить фото, выбрать режим или длину" aria-haspopup="menu" aria-expanded="false" aria-controls="plus-menu"><svg><use href="#i-plus"/></svg></button>
-              <div id="plus-menu" class="plus-menu" role="menu" hidden>
-                <button type="button" role="menuitem" id="menu-photo"><svg><use href="#i-photo"/></svg> Прикрепить фото</button>
-                <p class="plus-label" id="mode-label">Режим</p>
-                <div class="mode-options" role="group" aria-labelledby="mode-label">
-                  <button type="button" role="menuitemradio" data-mode="video" aria-checked="true">Обычное видео</button>
-                  <button type="button" role="menuitemradio" data-mode="transform" aria-checked="false">Было → Стало</button>
-                </div>
-                <p class="plus-label" id="duration-label">Длина ролика</p>
-                <div class="duration-options" role="group" aria-labelledby="duration-label">
-                  <button type="button" role="menuitemradio" data-seconds="5" aria-checked="true">5 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="10" aria-checked="false">10 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="15" aria-checked="false">15 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="30" aria-checked="false">30 с</button>
-                  <button type="button" role="menuitemradio" data-seconds="60" aria-checked="false">60 с</button>
-                </div>
-              </div>
-            </div>
-            <div id="waveform" class="waveform" hidden>
-              <canvas id="waveform-canvas" aria-hidden="true"></canvas>
-            </div>
-            <input id="photo" type="file" accept="image/*" hidden>
-            <div class="right-actions">
-              <button class="icon-button" id="mic" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"><svg><use href="#i-mic"/></svg></button>
-              <button class="send icon-button" id="send" type="submit" title="Отправить" aria-label="Отправить"><svg><use href="#i-arrow"/></svg></button>
-            </div>
-          </div>
-        </form>
-        <p id="notice" role="status" hidden></p>
-      </div>
-    </div>
-  </div>
-  <dialog id="settings" aria-labelledby="settings-title">
-    <form method="dialog">
-      <h2 id="settings-title">Настройки</h2>
-      <label for="theme">Тема</label>
-      <select id="theme"><option value="system">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
-      <button class="plain danger-plain" id="clear-chats" type="button">Удалить все чаты</button>
-      <button class="plain" value="close">Готово</button>
-    </form>
-  </dialog>
-  <dialog id="confirm-delete" aria-labelledby="delete-title">
-    <form method="dialog">
-      <h2 id="delete-title">Удалить видео?</h2>
-      <p id="delete-body">Файл исчезнет из библиотеки. История версий сохранится.</p>
-      <div class="dialog-actions"><button class="plain" value="cancel" autofocus>Отмена</button><button class="solid" value="delete">Удалить</button></div>
-    </form>
-  </dialog>
-  <dialog class="viewer" id="viewer" aria-label="Просмотр на весь экран">
-    <div class="viewer-bar">
-      <button class="viewer-action" id="close-viewer" type="button">Закрыть</button>
-      <a class="viewer-action" id="viewer-download" hidden>Скачать</a>
-    </div>
-    <p id="viewer-note" class="viewer-note" hidden>Видео ещё не готово, подожди</p>
-    <div id="viewer-content"></div>
-  </dialog>
-  <div id="chat-menu" class="chat-menu" hidden role="menu">
-    <button type="button" role="menuitem" id="chat-menu-rename">Переименовать ролик</button>
-    <button type="button" role="menuitem" id="chat-menu-delete">Удалить чат</button>
-  </div>
+  <main>
+    <h1>Video Studio</h1>
+    <p>Открой студию и войди через Google, чтобы создать ролик.</p>
+    <a href="https://video.klarraumapp.com/">Перейти в Video Studio</a>
+  </main>
 </body>
 </html>
