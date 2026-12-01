@@ -224,4 +224,4 @@ def summarize_days(videos: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return days
 
 
-TERMINAL_STATES = {"done", "error", "failed", "cancelled"}
+TERMINAL_STATES = {"done", "error", "failed", "cancelled", "canceled"}

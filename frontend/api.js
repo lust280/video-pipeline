@@ -63,11 +63,19 @@ async function request(path, options = {}) {
   throw lastError || new Error('Ошибка запроса');
 }
 
+export function newRequestId() {
+  try { if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID(); } catch { /* fall through */ }
+  return 'req-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
 export async function generate(prompt, seconds = 5, image = null, options = {}) {
   const clean = String(prompt || '').trim();
   if (!clean && !image) throw new Error('Введи описание видео.');
   const duration = Math.max(5, Number(seconds) || 5);
-  const body = {prompt: clean, seconds: duration, image: image || null};
+  // One id per user action. request() below may resend the same body up to 4 times; the
+  // server uses this id to hand back the same job instead of creating (and billing) another.
+  const clientRequestId = options.clientRequestId || newRequestId();
+  const body = {prompt: clean, seconds: duration, image: image || null, client_request_id: clientRequestId};
   const mode = options.mode || options.Mode;
   if (mode && mode !== 'video') body.mode = mode;
   if (options.before) body.before = options.before;
@@ -92,13 +100,31 @@ export async function getStatus(id, options = {}) {
   return {
     state: status.state,
     message: status.message,
-    progress: status.progress == null || !Number.isFinite(Number(status.progress)) ? null : Number(status.progress),
+    // The pod reports 0-100, older builds 0-1; the UI works in 0-1.
+    progress: status.progress == null || !Number.isFinite(Number(status.progress)) ? null
+      : Number(status.progress) > 1 ? Math.min(1, Number(status.progress) / 100) : Number(status.progress),
+    // Heartbeat (ISO string or epoch). Absent on pods that have not been restarted yet.
+    updated_at: status.updated_at ?? status.updatedAt ?? null,
     eta_s: Number(status.eta_s) || 0,
     part: Number(status.part) || 0,
     parts: Number(status.parts) || 0,
     partUrls: urls,
     mode: ['transform', 'video'].includes(status.mode) ? status.mode : undefined,
   };
+}
+
+// Stop a running job. Feature-detected: pods that predate /cancel answer 404/405/501.
+export async function cancelJob(id) {
+  try {
+    const data = await request('/cancel/' + encodeURIComponent(id), {method: 'POST', retries: 0});
+    return {ok: true, state: data?.state || 'canceled', data};
+  } catch (error) {
+    if (error.status === 409) return {ok: false, conflict: true};
+    if ([404, 405, 501].includes(error.status) && (error.data?.supported === false || /not found|method not allowed|не поддерж/i.test(error.message))) {
+      return {ok: false, unsupported: true};
+    }
+    throw error;
+  }
 }
 
 export async function getVideo(id) {
