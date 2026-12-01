@@ -380,7 +380,7 @@ def startup() -> None:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled()}}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": {"disk": media_store.enabled(), "r2": media_store.r2_enabled()}, "gpuAutosleep": gpu_autosleep_enabled()}
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------

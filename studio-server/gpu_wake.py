@@ -57,6 +57,9 @@ def config() -> dict[str, Any]:
         "container_disk_gb": int(_env("RUNPOD_CONTAINER_DISK_GB", "30")),
         "boot_script": _env("RUNPOD_BOOT_SCRIPT", "/workspace/t2v/autosleep/pod_boot.sh"),
         "idle_minutes": int(_env("GPU_IDLE_MINUTES", "10")),
+        # Hard limit on pods in the whole RunPod account (ours or not). wake() never creates a pod
+        # when this many already exist, so a bug or a double tap cannot run up a second bill.
+        "max_pods": max(1, int(_env("RUNPOD_MAX_PODS", "1"))),
         "wake_eta_s": int(_env("GPU_WAKE_ETA_SECONDS", "360")),
         "public_key": _env("RUNPOD_SSH_PUBLIC_KEY"),
         "s3_endpoint": _env("RUNPOD_S3_ENDPOINT", "https://s3api-eur-is-1.runpod.io").rstrip("/"),
@@ -117,6 +120,7 @@ class GpuManager:
         self._lock = asyncio.Lock()
         self._cache: tuple[float, dict[str, Any] | None] = (0.0, None)
         self._wake_started: dict[str, float] = {}
+        self._live_count = 0
 
     def _client(self, timeout: float = 20.0) -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=timeout, transport=self._transport)
@@ -145,10 +149,12 @@ class GpuManager:
             "query { myself { pods { id name desiredStatus costPerHr "
             "machine { gpuDisplayName } runtime { uptimeInSeconds } } } }"
         )
-        pods = [
+        live = [
             p for p in ((data.get("myself") or {}).get("pods") or [])
-            if p.get("name") == cfg["pod_name"] and p.get("desiredStatus") not in TERMINAL_POD_STATES
+            if p.get("desiredStatus") not in TERMINAL_POD_STATES
         ]
+        self._live_count = len(live)
+        pods = [p for p in live if p.get("name") == cfg["pod_name"]]
         pod = pods[0] if pods else None
         self._cache = (time.monotonic(), pod)
         return pod
@@ -190,6 +196,8 @@ class GpuManager:
             cfg = config()
             if not cfg["volume_id"]:
                 raise GpuError("RUNPOD_NETWORK_VOLUME_ID is not set")
+            if self._live_count >= cfg["max_pods"]:
+                raise GpuError(f"another pod is already running ({self._live_count}/{cfg['max_pods']} allowed)")
             errors = []
             for gpu_type in cfg["gpu_types"]:
                 try:

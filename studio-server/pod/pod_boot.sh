@@ -12,7 +12,11 @@ cd /workspace/ComfyUI || exit 1
 #    Install from the wheel cache on the volume (fast); fall back to PyPI.
 REQS=(-r requirements.txt)
 for r in custom_nodes/*/requirements.txt; do [ -f "$r" ] && REQS+=(-r "$r"); done
-if ! python -c "import av, comfy_kitchen" 2>/dev/null; then
+# Exact versions that were installed on the pod this was built from (made once with
+# pip list of everything newer than the base image; see AUTOSLEEP_RU.md).
+FREEZE=/workspace/t2v/autosleep/requirements-freeze.txt
+[ -f "$FREEZE" ] && REQS=(-r "$FREEZE" "${REQS[@]}")
+if ! python -c "import av, comfy_kitchen, transformers, accelerate" 2>/dev/null; then
   t0=$(date +%s)
   if [ -d "$WHEELS" ]; then
     pip install -q --no-index --find-links "$WHEELS" "${REQS[@]}" || pip install -q --find-links "$WHEELS" "${REQS[@]}"
