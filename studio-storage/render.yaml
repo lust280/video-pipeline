@@ -1,0 +1,27 @@
+# Blueprint for the media storage service only (the API is managed separately).
+# Private service: reachable only from other services in the same workspace/region.
+# Deploys are manual (autoDeployTrigger: off) so API commits never restart it.
+services:
+  - type: pserv
+    name: video-studio-storage
+    runtime: python
+    plan: starter
+    region: frankfurt
+    branch: feat/video-studio-auth
+    autoDeployTrigger: "off"
+    buildFilter:
+      paths:
+        - studio-storage/**
+    buildCommand: pip install -r studio-storage/requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port 10000 --app-dir studio-storage
+    disk:
+      name: media
+      mountPath: /var/data/media
+      sizeGB: 10
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: STORAGE_DIR
+        value: /var/data/media
+      - key: STORAGE_TOKEN
+        sync: false

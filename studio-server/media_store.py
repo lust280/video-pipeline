@@ -228,7 +228,109 @@ def r2_enabled() -> bool:
 
 
 def storage_enabled() -> bool:
-    return enabled() or r2_enabled()
+    return enabled() or r2_enabled() or remote_enabled()
+
+
+# ---- the storage service (studio-storage/, owns the disk; private network) ----------
+
+def remote_base() -> str:
+    return os.environ.get("STORAGE_URL", "").strip().rstrip("/")
+
+
+def remote_enabled() -> bool:
+    return bool(remote_base() and os.environ.get("STORAGE_TOKEN", "").strip())
+
+
+def remote_headers() -> dict[str, str]:
+    return {"Authorization": "Bearer " + os.environ.get("STORAGE_TOKEN", "").strip()}
+
+
+def remote_name(kind: str) -> str | None:
+    """File name on the storage service for an /api/media kind or 'part-N'."""
+    if kind in FIXED:
+        return FIXED[kind][0]
+    if re.fullmatch(r"part-[1-9][0-9]?", kind):
+        return kind + ".mp4"
+    return None
+
+
+def remote_url(job_id: str, name: str) -> str | None:
+    if not remote_enabled() or not JOB_ID_RE.match(job_id or "") or job_id in {".", ".."}:
+        return None
+    return f"{remote_base()}/files/{job_id}/{name}"
+
+
+def _remote_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=300.0, write=300.0), transport=transport,
+                             headers=remote_headers())
+
+
+async def remote_manifest(job_id: str, client: httpx.AsyncClient | None = None) -> dict | None:
+    url = remote_url(job_id, "manifest.json")
+    if not url:
+        return None
+    own = client is None
+    client = client or _remote_client()
+    try:
+        res = await client.get(url)
+        if res.status_code != 200:
+            return None
+        data = res.json()
+        return data if isinstance(data, dict) and data.get("complete") else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    finally:
+        if own:
+            await client.aclose()
+
+
+async def remote_size(client: httpx.AsyncClient, job_id: str, name: str) -> int | None:
+    res = await client.head(remote_url(job_id, name))
+    if res.status_code == 404:
+        return None
+    res.raise_for_status()
+    return int(res.headers.get("content-length") or 0)
+
+
+async def remote_put(client: httpx.AsyncClient, job_id: str, name: str, path: Path) -> None:
+    size = path.stat().st_size
+
+    async def body():
+        with path.open("rb") as fh:
+            while chunk := fh.read(1024 * 1024):
+                yield chunk
+
+    res = await client.put(remote_url(job_id, name), content=body(),
+                           headers={"Content-Length": str(size), "Content-Type": content_type(path)})
+    res.raise_for_status()
+
+
+async def remote_put_json(client: httpx.AsyncClient, job_id: str, name: str, data: dict) -> None:
+    res = await client.put(remote_url(job_id, name), content=json.dumps(data).encode(),
+                           headers={"Content-Type": "application/json"})
+    res.raise_for_status()
+
+
+async def remote_remove(job_id: str) -> None:
+    folder = remote_url(job_id, "x")
+    if not folder:
+        return
+    try:
+        async with _remote_client() as client:
+            await client.delete(folder.rsplit("/", 1)[0])
+    except httpx.HTTPError:
+        pass  # orphaned files are harmless; the DB row is gone
+
+
+async def remote_get_json(path: str) -> dict | None:
+    if not remote_enabled():
+        return None
+    try:
+        async with _remote_client() as client:
+            res = await client.get(remote_base() + path, timeout=10.0)
+            return res.json() if res.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
 
 
 def r2_key(job_id: str, kind: str) -> str | None:
@@ -319,6 +421,7 @@ async def archive_job(
     transport: httpx.AsyncBaseTransport | None = None,
     r2: R2Store | None = None,
     cancelled: Callable[[], bool] | None = None,
+    remote_transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict | None:
     """Copy a finished job's media from the pod to R2 and/or MEDIA_DIR. Idempotent.
 
@@ -329,17 +432,33 @@ async def archive_job(
     """
     r2 = r2 if r2 is not None else r2_store()
     use_disk = enabled()
-    if not (use_disk or r2) or not JOB_ID_RE.match(job_id or "") or job_id in {".", ".."}:
+    use_remote = remote_enabled()
+    if not (use_disk or r2 or use_remote) or not JOB_ID_RE.match(job_id or "") or job_id in {".", ".."}:
         return None
-    disk_done = bool(use_disk and (manifest(job_id) or {}).get("complete"))
+    local_manifest = manifest(job_id) if use_disk else None
+    disk_done = bool(use_disk and (local_manifest or {}).get("complete"))
+    remote = _remote_client(remote_transport) if use_remote else None
+    try:
+        remote_done = await remote_manifest(job_id, remote) if remote else None
+        return await _archive(job_id, url_for, parts=parts, transport=transport, r2=r2, cancelled=cancelled,
+                              use_disk=use_disk, disk_done=disk_done, local_manifest=local_manifest,
+                              remote=remote, remote_done=remote_done)
+    finally:
+        if remote:
+            await remote.aclose()
+
+
+async def _archive(job_id, url_for, *, parts, transport, r2, cancelled, use_disk, disk_done, local_manifest,
+                   remote, remote_done) -> dict | None:
+    use_remote = remote is not None
     r2_done = None
     if r2:
         r2_done = await asyncio.to_thread(r2.get_json, r2_prefix(job_id) + "manifest.json")
         if r2_done and not r2_done.get("complete"):
             r2_done = None
-    if (not use_disk or disk_done) and (not r2 or r2_done):
-        base = dict(r2_done or manifest(job_id) or {})
-        base.update({"disk": use_disk, "r2": bool(r2)})
+    if (not use_disk or disk_done) and (not r2 or r2_done) and (not use_remote or remote_done):
+        base = dict(remote_done or r2_done or local_manifest or {})
+        base.update({"disk": use_disk, "r2": bool(r2), "remote": use_remote})
         return base
     if r2 and not r2_done:
         used = await asyncio.to_thread(r2.prefix_bytes, R2_PREFIX + "/")
@@ -363,11 +482,22 @@ async def archive_job(
         if stopped():
             raise _Dropped()
         dest = folder / name
+        if use_remote and not use_disk and not dest.is_file():
+            # Resuming: files on the storage service are written atomically, so one that exists is whole.
+            have = await remote_size(remote, job_id, name)
+            if have:
+                files[name] = have
+                return True
+        if disk_done and not dest.is_file():
+            # The local copy is complete; a file it lacks never existed (e.g. no poster).
+            if required:
+                raise _NotReady()
+            return False
         if not dest.is_file():
             # A complete R2 copy is the better source: the pod may be asleep or already replaced.
             # This is how videos move from R2 to the disk when R2 is switched off later.
             fetched = False
-            if r2 and r2_done and use_disk:
+            if r2 and r2_done and (use_disk or use_remote):
                 try:
                     key = r2_prefix(job_id) + name
                     if await asyncio.to_thread(r2.head_size, key) is not None:
@@ -389,6 +519,9 @@ async def archive_job(
             key = r2_prefix(job_id) + name
             if await asyncio.to_thread(r2.head_size, key) != size:
                 await _r2_write(job_id, r2.upload_file, dest, key, content_type(dest))
+        if use_remote and not remote_done:
+            if await remote_size(remote, job_id, name) != size:
+                await remote_put(remote, job_id, name, dest)
         files[name] = size
         if temp is not None:
             dest.unlink(missing_ok=True)
@@ -403,13 +536,18 @@ async def archive_job(
                 seen.add(name)
                 await stage(name, pod_name, required=name == "final.mp4")
             limit = parts
-            if limit is None and r2_done and use_disk and isinstance(r2_done.get("parts"), int):
+            if limit is None and disk_done and isinstance(local_manifest.get("parts"), int):
+                limit = local_manifest["parts"]  # moving a job from our old disk: it knows the part count
+            if limit is None and r2_done and (use_disk or use_remote) and isinstance(r2_done.get("parts"), int):
                 limit = r2_done["parts"]  # the R2 copy says how many parts exist; don't ask a pod that may be gone
             for number in range(1, min(MAX_PARTS if limit is None else limit, MAX_PARTS) + 1):
                 if not await stage(f"part-{number}.mp4", f"part-{number}.mp4", required=False):
                     break
                 count = number
     except (_PodUnavailable, _NotReady, _Dropped):
+        return None
+    except httpx.HTTPError as exc:
+        log.warning("archive %s: storage service error: %s", job_id, exc)
         return None
     finally:
         if temp is not None:
@@ -425,6 +563,7 @@ async def archive_job(
         "savedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "disk": use_disk,
         "r2": bool(r2),
+        "remote": use_remote,
     }
     if use_disk and not disk_done:
         tmp = job_dir(job_id) / "manifest.json.part"
@@ -433,6 +572,12 @@ async def archive_job(
     if r2 and not r2_done:
         # Written last: its presence means every object above is already uploaded.
         await _r2_write(job_id, r2.put_json, r2_prefix(job_id) + "manifest.json", data)
+    if use_remote and not remote_done:
+        try:
+            await remote_put_json(remote, job_id, "manifest.json", data)  # last, same rule
+        except httpx.HTTPError as exc:
+            log.warning("archive %s: manifest upload failed: %s", job_id, exc)
+            return None
     return data
 
 
