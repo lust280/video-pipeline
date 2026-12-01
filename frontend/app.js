@@ -1,4 +1,4 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan} from './api.js';
+import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -648,6 +648,10 @@ function creditsForSeconds(seconds) {
   return Math.max(1, Math.ceil(value / 5));
 }
 function planCostLine(plan) {
+  if (plan.pipeline === 'director' && plan.film) {
+    const film = plan.film;
+    return 'Фильм · ' + film.stills + ' кадров · ' + film.clips + ' переходов по 5 с · ' + creditsLabel(film.credits) + ' до генерации · переходы ≈ $' + film.estimatedClipUsd;
+  }
   const clips = plan.clips || creditsForSeconds(plan.seconds);
   const credits = plan.credits ?? clips;
   return plan.seconds + ' с · ' + clips + ' × 5 с · ' + creditsLabel(credits) + ' до генерации';
@@ -662,6 +666,7 @@ async function insertPlan(idea, templateId) {
     body.seconds = selectedSeconds;
     if (selectedMode === 'transform') body.mode = 'transform';
   }
+  if (filmMode === 'director') body.pipeline = 'director';
   let targetId = chatId;
   let chat = chats.find(row => row.id === targetId);
   if (!chat) {
@@ -699,6 +704,13 @@ async function runPlan(item) {
   saveChats();
   renderThread();
   try {
+    if (plan.pipeline === 'director') {
+      const status = await directorStatus();
+      if (!status.available) {
+        throw Object.assign(new Error(status.deploy || 'Режим режиссёра выключен.'), {status: 503});
+      }
+      throw Object.assign(new Error('Кадры режиссёра включатся после DIRECTOR_ENABLED=1 и /stills на поде.'), {status: 503});
+    }
     await send(plan.prompt, plan.seconds, attachment?.url || null, chatId, plan.mode === 'transform' ? 'transform' : 'video', null);
     item.done = true;
   } catch (error) {
@@ -767,6 +779,14 @@ function renderPlanMessage(item) {
   return [user, answer];
 }
 let autonomy = read(AUTONOMY_KEY, 'plan') === 'now' ? 'now' : 'plan';
+let filmMode = read('video-studio-film', 'clip') === 'director' ? 'director' : 'clip';
+function setFilmMode(next) {
+  filmMode = next === 'director' ? 'director' : 'clip';
+  write('video-studio-film', filmMode);
+  const on = filmMode === 'director';
+  $('menu-director')?.setAttribute('aria-checked', String(on));
+  $('burger-director')?.setAttribute('aria-pressed', String(on));
+}
 function setAutonomy(next) {
   autonomy = next === 'now' ? 'now' : 'plan';
   write(AUTONOMY_KEY, autonomy);
@@ -1496,8 +1516,11 @@ async function initialize() {
   }
 }
 setAutonomy(autonomy);
+setFilmMode(filmMode);
 $('autonomy-plan').onclick = () => setAutonomy('plan');
 $('autonomy-now').onclick = () => setAutonomy('now');
+$('menu-director').onclick = () => setFilmMode(filmMode === 'director' ? 'clip' : 'director');
+$('burger-director').onclick = () => setFilmMode(filmMode === 'director' ? 'clip' : 'director');
 mountPlanTemplates($('plan-templates'));
 mountPlanTemplates($('plus-templates'));
 mountPlanTemplates($('burger-templates'));

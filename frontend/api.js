@@ -120,6 +120,11 @@ export async function listPayments() {
   return Array.isArray(data?.payments) ? data.payments : [];
 }
 
+export async function directorStatus() {
+  const data = await request('/director', {retries: 0});
+  return data || {available: false, deploy: 'Режим режиссёра выключен.'};
+}
+
 export async function createPlan(body) {
   const data = await request('/plan', {
     method: 'POST',

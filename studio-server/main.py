@@ -341,8 +341,49 @@ async def api_plan(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Опиши идею или выбери шаблон.")
     mode = body.get("mode") if body.get("mode") in {"video", "transform"} else None
     seconds = body.get("seconds")
-    plan = await create_plan(idea=idea, template_id=template_id, seconds=seconds, mode=mode)
+    pipeline = "director" if body.get("pipeline") == "director" else None
+    plan = await create_plan(
+        idea=idea, template_id=template_id, seconds=seconds, mode=mode, pipeline=pipeline,
+    )
     return {"plan": plan}
+
+
+def _director_deploy_message() -> str:
+    return (
+        "Под недоступен для проверки (GET /stills ответил 403). "
+        "Вставь studio-server/pod/stills_endpoint.py в /workspace/t2v/t2v.py, "
+        "подключи render_still к FLUX и, когда очередь пустая, выполни bash /workspace/t2v/start_api.sh. "
+        "Затем задай DIRECTOR_ENABLED=1. Не останавливай API через pkill."
+    )
+
+
+@app.get("/api/director")
+def api_director_status(request: Request) -> dict[str, Any]:
+    require_user(request)
+    from director import director_enabled, film_quote
+    return {"available": director_enabled(), "quote": film_quote(5), "deploy": _director_deploy_message()}
+
+
+@app.post("/api/director/stills")
+async def api_director_still(request: Request) -> Any:
+    require_user(request)
+    from director import director_enabled, scene_prompts
+    if not director_enabled():
+        raise HTTPException(status_code=503, detail=_director_deploy_message())
+    body = await request.json()
+    prompts = scene_prompts(body.get("plan") or {}, int(body.get("seed") or 1))
+    index = int(body.get("index") or 0)
+    if index < 0 or index >= len(prompts):
+        raise HTTPException(status_code=400, detail="Нет такого кадра.")
+    shot = prompts[index]
+    reference = body.get("reference")
+    try:
+        res = await pod_request("POST", "/stills", json={**shot, "reference": reference})
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Под не принял /stills.")
+    if res.status_code >= 400:
+        raise HTTPException(status_code=502, detail="На поде нет рабочего /stills. Смотри studio-server/pod/stills_endpoint.py.")
+    return {"shot": shot, "pod": res.json()}
 
 
 @app.get("/auth/google")

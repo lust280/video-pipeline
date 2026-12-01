@@ -277,6 +277,7 @@ async def create_plan(
     template_id: str | None = None,
     seconds: int | None = None,
     mode: str | None = None,
+    pipeline: str | None = None,
 ) -> dict[str, Any]:
     if template_id:
         plan = template_plan(template_id, idea)
@@ -288,7 +289,10 @@ async def create_plan(
                 plan["clips"] = plan["credits"] = credits_for(plan["seconds"])
             if mode in GENERATION_MODES:
                 plan["mode"] = mode
-        return plan
-    fallback = template_plan_for_idea(idea, seconds=seconds, mode=mode)
-    llm = await llm_plan(idea, fallback)
-    return llm or fallback
+    else:
+        fallback = template_plan_for_idea(idea, seconds=seconds, mode=mode)
+        plan = await llm_plan(idea, fallback) or fallback
+    if pipeline == "director":
+        from director import apply_director
+        plan = apply_director(plan)
+    return plan
