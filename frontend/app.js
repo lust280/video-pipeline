@@ -219,7 +219,7 @@ function renderThread() {
       const actions = node('div','video-actions');
       actions.append(download(video), button('Переделать', () => remake(item)), button('Удлинить', () => remake(item, 5)));
       if (item.seconds >= 20) actions.lastElementChild.disabled = true;
-      answer.append(node('p','','Видео готово · демо'), poster(video), actions);
+      answer.append(node('p','','Видео готово'), poster(video), actions);
       const still = node('details');
       still.append(node('summary','','Первый кадр'), poster(video, true));
       answer.append(still);
@@ -277,7 +277,7 @@ async function send(prompt, seconds, image, target = chatId) {
 }
 function remake(item, extra = 0) {
   const seconds = Math.min(20, item.seconds + extra);
-  announce(extra ? 'Запрошена длительность ' + seconds + ' с. В демо используется образец.' : '');
+  announce(extra ? 'Запрошена длительность ' + seconds + ' с.' : '');
   send(item.prompt, seconds, item.image).catch(error => announce(error.message));
 }
 $('composer').onsubmit = async event => {
