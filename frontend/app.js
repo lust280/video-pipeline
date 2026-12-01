@@ -1142,7 +1142,7 @@ async function retryItem(item, target = chatId) {
         interpolate: item.interpolate !== false,
         onWaking: text => announce(text),
       })
-    : await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video', onWaking: text => announce(text)});
+    : await generate(item.generationPrompt || item.prompt, item.seconds, item.image, {mode: item.mode || 'video', secondsLocked: Boolean(item.secondsLocked), onWaking: text => announce(text)});
   if (!result?.id) throw new Error('Сервер не вернул идентификатор.');
   if (Number.isFinite(result.credits)) {
     session.credits = result.credits;
@@ -1264,7 +1264,7 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     chats.unshift(chat);
   }
   const billedSeconds = Number.isFinite(Number(result.seconds)) ? Number(result.seconds) : seconds;
-  chat.items.push({id:result.id,prompt,seconds:billedSeconds,image,mode, ...(source && {generationPrompt, previousId:source.id})});
+  chat.items.push({id:result.id,prompt,seconds:billedSeconds,image,mode, ...(options.secondsLocked && {secondsLocked: true}), ...(source && {generationPrompt, previousId:source.id})});
   saveChats();
   const sentDraft = read(draftKey(target), '');
   if (sentDraft.trim() === prompt) {
