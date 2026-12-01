@@ -4,6 +4,7 @@ import main
 from director import (
     CLIP_USD,
     apply_director,
+    postprocess_available,
     assembly_timeline,
     director_enabled,
     ffmpeg_command,
@@ -34,6 +35,7 @@ def test_film_quote_and_timeline():
     assert command[0] == "ffmpeg"
     assert "-r" in command and "30" in command
     assert director_enabled() is False
+    assert postprocess_available()["available"] is False
 
 
 def test_scene_prompts_share_seed_and_chain():

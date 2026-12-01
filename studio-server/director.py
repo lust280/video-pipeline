@@ -29,6 +29,24 @@ def director_enabled() -> bool:
     return os.environ.get("DIRECTOR_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def postprocess_available() -> dict[str, Any]:
+    """SeedVR2 upscale and RIFE interpolation are not wired.
+
+    The pod API returned HTTP 403 to this environment, and /workspace/t2v/t2v.py
+    is not in this repo, so it is not known whether those models are loaded.
+    Leave this off until the owner confirms both models on the existing pod.
+    """
+    return {
+        "available": False,
+        "steps": ["seedvr2", "rife"],
+        "reason": (
+            "Апскейл SeedVR2 и интерполяция RIFE не включались: под не ответил на проверку, "
+            "а код /workspace/t2v/t2v.py отсюда не виден. Не запускай их, пока не подтверждено, "
+            "что обе модели уже есть на этом поде."
+        ),
+    }
+
+
 def still_count(stages: list[Any] | None) -> int:
     count = len([step for step in (stages or []) if str(step).strip()])
     if count <= 0:
