@@ -178,3 +178,26 @@ def test_matched_template_keeps_final_camera_instruction():
     plan = template_plan_for_idea(idea)
     assert plan["template"] == "facade"
     assert plan["prompt"].startswith(idea)
+
+
+def test_exterior_drone_reveal_does_not_select_door_template():
+    from planner import template_plan_for_idea
+
+    plan = template_plan_for_idea("Восстанови фасад, уложи дорожку к двери. Финал — пролёт дрона вокруг дома.")
+    assert plan["template"] == "facade"
+    assert template_plan_for_idea("Камера летит через дверной проём")["template"] == "door"
+    assert template_plan_for_idea("Пролёт дрона над морем")["template"] is None
+
+
+def test_llm_plan_keeps_user_camera_and_final_instructions(monkeypatch):
+    import planner
+
+    async def summarize(idea, fallback):
+        return {**fallback, "prompt": "Общий план дома после ремонта.", "source": "llm"}
+
+    monkeypatch.setattr(planner, "llm_plan", summarize)
+    idea = "Восстанови фасад. Камера всё время неподвижна. В финале облети тот же дом дроном."
+    plan = asyncio.run(planner.create_plan(idea=idea))
+    assert plan["source"] == "llm"
+    assert plan["prompt"].startswith(idea)
+    assert "Общий план дома после ремонта." in plan["prompt"]

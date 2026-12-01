@@ -199,9 +199,9 @@ def template_plan(template_id: str, idea: str = "") -> dict[str, Any] | None:
 def _match_template(idea: str) -> str | None:
     text = idea.lower()
     rules = (
-        ("door", ("двер", "пролёт", "пролет", "проём", "проем")),
         ("product", ("товар", "реклам", "продукт")),
         ("facade", ("фасад",)),
+        ("door", ("через дверь", "через дверной", "через проём", "через проем", "сквозь дверь")),
         ("yard", ("двор", "сад", "участок")),
         ("room", ("комнат", "ремонт", "кухн", "гости")),
         ("before-after", ("было", "стало", "до и после")),
@@ -291,6 +291,7 @@ async def llm_plan(idea: str, fallback: dict[str, Any]) -> dict[str, Any] | None
         "Составь план короткого ролика. Верни только JSON с полями "
         "title, seconds (кратно 5, от 5 до 60; если в запросе есть этапы вида «0-5 с: … 30-35 с: …», то последняя граница), stages (массив коротких фраз), "
         "before, after, prompt, mode (video или transform). "
+        "Сохрани порядок событий, постоянные ориентиры, требования к ракурсу и финальный кадр. "
         "mode=transform только для «было → стало». Не добавляй mode=director."
     )
     try:
@@ -335,7 +336,10 @@ async def create_plan(
                 plan["mode"] = mode
     else:
         fallback = template_plan_for_idea(idea, seconds=seconds, mode=mode)
-        plan = await llm_plan(idea, fallback) or fallback
+        planned = await llm_plan(idea, fallback)
+        plan = planned or fallback
+        if planned and idea.strip() and idea.strip() not in plan["prompt"]:
+            plan["prompt"] = (idea.strip() + "\n\nУточнения плана, если подходят к запросу: " + plan["prompt"])[:4000]
     implied = timed_seconds(idea) or timed_seconds(plan.get("prompt"))
     if implied and implied > int(plan.get("seconds") or 0):
         plan["seconds"] = implied  # the prompt's own timeline wins over a smaller snapped length
