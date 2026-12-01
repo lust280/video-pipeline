@@ -493,36 +493,38 @@ async def api_director_still(request: Request) -> Any:
                 )
             else:
                 cost = 0
+    from director import still_url
+    job_id = None
+    url = None
     try:
         res = await pod_request("POST", "/stills", json={**shot, "reference": reference})
-    except httpx.HTTPError:
+        if res.status_code >= 400:
+            raise HTTPException(status_code=502, detail="На поде нет рабочего /stills. Смотри studio-server/pod/stills_endpoint.py.")
+        created = res.json() if res.content else {}
+        job_id = created.get("id") if isinstance(created, dict) else None
+        url = still_url(created)
+        if job_id and not url:
+            for _ in range(8):
+                await asyncio.sleep(0.5)
+                status_res = await pod_request("GET", "/stills/" + str(job_id))
+                if status_res.status_code >= 400:
+                    break
+                payload = status_res.json() if status_res.content else {}
+                if isinstance(payload, dict) and payload.get("state") in {"error", "failed", "cancelled", "canceled"}:
+                    break
+                url = still_url(payload)
+                if url:
+                    break
+        if not url:
+            raise HTTPException(status_code=502, detail="Под не вернул адрес кадра.")
+    except HTTPException:
+        if cost:
+            _refund(uid, cost, "director_still_refund")
+        raise
+    except (httpx.HTTPError, ValueError):
         if cost:
             _refund(uid, cost, "director_still_refund")
         raise HTTPException(status_code=502, detail="Под не принял /stills.")
-    if res.status_code >= 400:
-        if cost:
-            _refund(uid, cost, "director_still_refund")
-        raise HTTPException(status_code=502, detail="На поде нет рабочего /stills. Смотри studio-server/pod/stills_endpoint.py.")
-    from director import still_url
-    created = res.json() if res.content else {}
-    job_id = created.get("id") if isinstance(created, dict) else None
-    url = still_url(created)
-    if job_id and not url:
-        for _ in range(8):
-            await asyncio.sleep(0.5)
-            status_res = await pod_request("GET", "/stills/" + str(job_id))
-            if status_res.status_code >= 400:
-                break
-            payload = status_res.json() if status_res.content else {}
-            if isinstance(payload, dict) and payload.get("state") in {"error", "failed", "cancelled", "canceled"}:
-                break
-            url = still_url(payload)
-            if url:
-                break
-    if not url:
-        if cost:
-            _refund(uid, cost, "director_still_refund")
-        raise HTTPException(status_code=502, detail="Под не вернул адрес кадра.")
     return {"shot": shot, "pod": {"id": job_id, "url": url, "state": "done"}}
 
 
