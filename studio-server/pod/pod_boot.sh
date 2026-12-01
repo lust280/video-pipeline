@@ -5,6 +5,16 @@
 set -uo pipefail
 echo "[boot] $(date -u +%FT%TZ) pod ${RUNPOD_POD_ID:-?}"
 PORT="${T2V_PORT:-19123}"
+
+# 0) ffmpeg/ffprobe are not in the base image (a fresh container disk has none). A static build
+#    lives on the volume in /workspace/t2v/bin; t2v.py also adds that dir to PATH itself.
+export PATH="/workspace/t2v/bin:$PATH"
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+  echo "[boot] ffmpeg missing on the volume, installing from apt"
+  (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg) >/dev/null 2>&1 \
+    || echo "[boot] WARNING: ffmpeg install failed; /health will report not-ready"
+fi
+echo "[boot] ffmpeg: $(command -v ffmpeg || echo MISSING)  ffprobe: $(command -v ffprobe || echo MISSING)"
 WHEELS=/workspace/wheels
 cd /workspace/ComfyUI || exit 1
 

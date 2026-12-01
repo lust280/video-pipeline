@@ -15,7 +15,7 @@ const DRAFT_KEY = 'video-studio-draft';
 const THEME_KEY = 'video-studio-demo-theme';
 const DURATION_KEY = 'video-studio-duration';
 const MODE_KEY = 'video-studio-mode';
-const DURATIONS = [5, 10, 15, 30, 60];
+const DURATIONS = [5, 10, 15, 30, 35, 60];
 const PLACEHOLDER_VIDEO = 'Опиши видео, которое хочешь…';
 const PLACEHOLDER_TRANSFORM = 'Например: пустая прихожая → новогодняя';
 const GEN_STEPS = [
@@ -934,7 +934,7 @@ function renderPlanMessage(item) {
     prompt.maxLength = 4000;
     prompt.setAttribute('aria-label', 'Промпт ролика');
     const seconds = node('div', 'video-actions');
-    for (const value of [5, 10, 15, 30, 60]) {
+    for (const value of [5, 10, 15, 30, 35, 60]) {
       const chip = button(value + ' с', () => {
         plan.seconds = value;
         plan.clips = plan.credits = creditsForSeconds(value);
