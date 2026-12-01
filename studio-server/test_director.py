@@ -37,12 +37,18 @@ def test_film_quote_and_timeline():
 
 
 def test_scene_prompts_share_seed_and_chain():
-    prompts = scene_prompts({"prompt": "Кухня", "stages": ["a", "b", "c", "d", "e"]}, seed=42)
+    prompts = scene_prompts({
+        "prompt": "Кухня",
+        "stages": ["a", "b", "c", "d", "e"],
+        "scene": {"room": "кухня с окном", "character": "тот же хозяин"},
+    }, seed=42)
     assert len(prompts) == 5
     assert all(item["seed"] == 42 for item in prompts)
     assert prompts[0]["referenceIndex"] is None
     assert [item["referenceIndex"] for item in prompts[1:]] == [0, 1, 2, 3]
     assert all("Кухня" in item["prompt"] for item in prompts)
+    assert all("кухня с окном" in item["prompt"] and "тот же хозяин" in item["prompt"] for item in prompts)
+    assert len({item["prompt"].split("Этап:")[0] for item in prompts}) == 1
     assert all(item["width"] == 1280 and item["height"] == 720 for item in prompts)
 
 

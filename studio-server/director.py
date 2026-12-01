@@ -91,6 +91,18 @@ def apply_director(plan: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def scene_lock(plan: dict[str, Any]) -> str:
+    scene = plan.get("scene") if isinstance(plan.get("scene"), dict) else {}
+    room = str(scene.get("room") or plan.get("room") or "").strip()
+    character = str(scene.get("character") or plan.get("character") or "").strip()
+    parts = [STYLE_LOCK]
+    if room:
+        parts.append(f"Комната: {room}.")
+    if character:
+        parts.append(f"Персонаж: {character}.")
+    return " ".join(parts)
+
+
 def scene_prompts(plan: dict[str, Any], seed: int) -> list[dict[str, Any]]:
     """One locked scene. Still 0 has no reference; each later still points at the previous index."""
     frames = still_count(plan.get("stages"))
@@ -99,7 +111,7 @@ def scene_prompts(plan: dict[str, Any], seed: int) -> list[dict[str, Any]]:
         stages.append(f"Кадр {len(stages) + 1}")
     stages = stages[:frames]
     base = str(plan.get("prompt") or plan.get("title") or "Сцена").strip()
-    shared = f"{base} {STYLE_LOCK}".strip()
+    shared = f"{base} {scene_lock(plan)}".strip()
     prompts = []
     for index, stage in enumerate(stages):
         prompts.append({
