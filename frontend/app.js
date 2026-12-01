@@ -637,7 +637,7 @@ function renderThread() {
       answer.append(still);
     } else if (status?.error) {
       answer.append(node('p','',status.error));
-      const retry = button('Повторить', () => retryItem(item).catch(err => announce(err.message)), 'gen-retry');
+      const retry = button('Повторить', () => retryItem(item).catch(showGenerationError), 'gen-retry');
       retry.type = 'button';
       answer.append(retry);
     } else {
@@ -762,6 +762,51 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
   else renderChats();
   track(result.id);
 }
+function showGenerationError(error) {
+  if (error.status !== 402 || !session.user) {
+    announce(error.message);
+    return;
+  }
+  const {credits, requiredCredits} = error.data || {};
+  if (Number.isFinite(credits)) {
+    session.credits = credits;
+    renderAccount();
+  }
+  const missing = Math.max(1, (requiredCredits || 1) - session.credits);
+  const packs = session.packs.filter(pack => pack.credits >= missing).sort((a, b) => a.amount - b.amount);
+  const availablePack = packs.find(pack => pack.available);
+  const pack = availablePack || packs[0];
+  const buy = $('low-credits-buy');
+  const status = $('low-credits-status');
+  const offer = $('low-credits-pack');
+  $('low-credits-message').textContent = error.message;
+  offer.hidden = !pack;
+  offer.textContent = pack ? pack.name + ' · ' + (pack.amount / 100).toFixed(2) + ' ' + pack.currency.toUpperCase() : '';
+  buy.hidden = !availablePack;
+  buy.disabled = false;
+  status.hidden = Boolean(availablePack);
+  status.textContent = pack ? 'Оплата этого пакета сейчас недоступна.' : 'Нет доступного пакета на нужное количество кредитов.';
+  buy.onclick = availablePack ? async () => {
+    buy.disabled = true;
+    status.hidden = true;
+    try {
+      const url = await startCheckout(availablePack.id);
+      saveDraft();
+      if (attachment) {
+        try {
+          sessionStorage.setItem(userKey('video-studio-checkout-photo'), JSON.stringify({chatId, attachment}));
+        } catch { /* The current page still holds the attachment if storage is full. */ }
+      }
+      location.assign(url);
+    } catch (error) {
+      status.textContent = error.message;
+      status.hidden = false;
+      buy.disabled = false;
+    }
+  } : null;
+  if (!$('low-credits').open) $('low-credits').showModal();
+}
+
 $('composer').onsubmit = async event => {
   event.preventDefault();
   stopRecording();
@@ -776,7 +821,7 @@ $('composer').onsubmit = async event => {
     await send(prompt, selectedSeconds, attachment?.url || source?.image || null, chatId, selectedMode, source);
     if (sourceItem === source) selectSource(null);
 
-  } catch (error) { announce(error.message); }
+  } catch (error) { showGenerationError(error); }
   finally { pending = false; $('send').disabled = false; }
 };
 $('prompt').onkeydown = event => {
@@ -1191,6 +1236,14 @@ async function initialize() {
   try { chatId = sessionStorage.getItem(userKey('video-studio-active-chat')); } catch {}
   if (!currentChat()) chatId = null;
   loadDraft();
+  if (['success', 'cancel'].includes(new URLSearchParams(location.search).get('credits'))) {
+    try {
+      const key = userKey('video-studio-checkout-photo');
+      const saved = JSON.parse(sessionStorage.getItem(key));
+      sessionStorage.removeItem(key);
+      if (saved?.chatId === chatId && saved.attachment) setAttachment(saved.attachment);
+    } catch { /* The browser may have cleared checkout state. */ }
+  }
   if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
   if (new URLSearchParams(location.search).get('credits') === 'cancel') announce('Оплата отменена.');
   try {

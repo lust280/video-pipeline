@@ -456,9 +456,13 @@ async def api_generate(request: Request) -> Any:
             ledger = [(int(item[0]), item[1]) for item in cur.fetchall()]
             if not unlimited:
                 if credits < cost:
-                    raise HTTPException(
+                    return JSONResponse(
                         status_code=402,
-                        detail=f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
+                        content={
+                            "message": f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
+                            "credits": credits,
+                            "requiredCredits": cost,
+                        },
                     )
                 revenue = estimate_revenue(ledger, cost, unlimited=False, packs=CREDIT_PACKS)
                 cur.execute(

@@ -153,6 +153,18 @@
       <button class="plain" value="close">Готово</button>
     </form>
   </dialog>
+  <dialog id="low-credits" aria-labelledby="low-credits-title" aria-describedby="low-credits-message">
+    <form method="dialog">
+      <h2 id="low-credits-title">Не хватает кредитов</h2>
+      <p id="low-credits-message"></p>
+      <p id="low-credits-pack" hidden></p>
+      <p id="low-credits-status" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button class="plain" value="close">Вернуться</button>
+        <button class="solid" type="button" id="low-credits-buy" hidden>Купить кредиты</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="confirm-delete" aria-labelledby="delete-title">
     <form method="dialog">
       <h2 id="delete-title">Удалить видео?</h2>
