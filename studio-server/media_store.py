@@ -285,6 +285,7 @@ async def archive_job(
     parts: int | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     r2: R2Store | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> dict | None:
     """Copy a finished job's media from the pod to R2 and/or MEDIA_DIR. Idempotent.
 
@@ -322,7 +323,12 @@ async def archive_job(
     files: dict[str, int] = {}
     count = 0
 
+    def stopped() -> bool:
+        return bool(cancelled and cancelled())
+
     async def stage(name: str, pod_name: str, *, required: bool) -> bool:
+        if stopped():
+            raise _Dropped()
         dest = folder / name
         if not dest.is_file():
             url = await url_for(f"/media/{job_id}/{pod_name}")
@@ -333,6 +339,8 @@ async def archive_job(
                     raise _NotReady()
                 return False
         size = dest.stat().st_size
+        if stopped():
+            raise _Dropped()
         if r2 and not r2_done:
             key = r2_prefix(job_id) + name
             if await asyncio.to_thread(r2.head_size, key) != size:
@@ -354,11 +362,13 @@ async def archive_job(
                 if not await stage(f"part-{number}.mp4", f"part-{number}.mp4", required=False):
                     break
                 count = number
-    except (_PodUnavailable, _NotReady):
+    except (_PodUnavailable, _NotReady, _Dropped):
         return None
     finally:
         if temp is not None:
             shutil.rmtree(temp, ignore_errors=True)
+    if stopped():
+        return None
     data = {
         "id": job_id,
         "complete": True,
@@ -387,25 +397,34 @@ class _NotReady(Exception):
     pass
 
 
+class _Dropped(Exception):
+    """The video was deleted while this copy was still running."""
+
+
 class Archiver:
     """Runs archive_job in the background, one task per job."""
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task] = {}
         self._finished: set[str] = set()
+        self._dropped: set[str] = set()
 
     def schedule(self, job_id: str, url_for: UrlFor, *, parts: int | None = None,
                  on_done: Callable[[str, dict], None] | None = None) -> None:
-        if not storage_enabled() or job_id in self._tasks or job_id in self._finished:
+        if not storage_enabled() or job_id in self._dropped or job_id in self._tasks or job_id in self._finished:
             return
 
         async def run() -> None:
             try:
-                result = await archive_job(job_id, url_for, parts=parts)
-                if result:
+                result = await archive_job(
+                    job_id, url_for, parts=parts, cancelled=lambda: job_id in self._dropped,
+                )
+                if result and job_id not in self._dropped:
                     self._finished.add(job_id)
                     if on_done:
                         on_done(job_id, result)
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:  # keep serving from the pod; retry on next status/video call
                 log.warning("archive %s failed: %s", job_id, exc)
             finally:
@@ -413,8 +432,14 @@ class Archiver:
 
         self._tasks[job_id] = asyncio.ensure_future(run())
 
-    def forget(self, job_id: str) -> None:
+    def forget(self, job_id: str) -> asyncio.Task | None:
+        """Stop a copy that is still running and never treat this job as archived again."""
+        self._dropped.add(job_id)
         self._finished.discard(job_id)
+        task = self._tasks.get(job_id)
+        if task and not task.done():
+            task.cancel()
+        return task
 
     async def wait(self) -> None:
         if self._tasks:

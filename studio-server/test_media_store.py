@@ -319,6 +319,60 @@ def test_r2_serve_proxy_mode_streams(monkeypatch):
     assert seen[0].startswith("https://r2.example/shared-bucket/video/j1/final.mp4")
 
 
+def test_cancelled_archive_does_not_write_a_manifest(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path))
+    calls = []
+
+    async def tracking(path):
+        calls.append(path)
+        return "https://pod" + path
+
+    files = {
+        "/media/j1/video.mp4": b"FINAL",
+        "/media/j1/poster.jpg": b"JPG",
+        "/media/j1/image.png": b"PNG",
+    }
+    result = asyncio.run(media_store.archive_job(
+        "j1", tracking, transport=pod_transport(files), cancelled=lambda: len(calls) > 1,
+    ))
+    assert result is None
+    assert not (tmp_path / "j1" / "manifest.json").exists()
+
+
+def test_forget_cancels_a_running_archive(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    marked = []
+
+    async def fake_archive(job_id, url_for, *, parts=None, transport=None, r2=None, cancelled=None):
+        started.set()
+        await release.wait()
+        if cancelled and cancelled():
+            return None
+        return {"complete": True, "disk": True, "r2": False, "bytes": 3, "parts": 0}
+
+    monkeypatch.setattr(media_store, "archive_job", fake_archive)
+    archiver = media_store.Archiver()
+
+    async def go():
+        archiver.schedule("jdrop", url_for, on_done=lambda job_id, result: marked.append(job_id))
+        await started.wait()
+        task = archiver.forget("jdrop")
+        release.set()
+        if task is not None:
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        archiver.schedule("jdrop", url_for, on_done=lambda job_id, result: marked.append("again"))
+        await asyncio.sleep(0)
+        return marked
+
+    assert asyncio.run(go()) == []
+    assert "jdrop" not in archiver._finished
+
+
 def test_delete_prefix_only_touches_the_job(monkeypatch):
     store, s3 = fake_r2()
     s3.objects.update({"video/j1/final.mp4": b"a", "video/j10/final.mp4": b"b", "media/site/photo.webp": b"c"})

@@ -125,3 +125,48 @@ def test_waking_answer_is_not_cached_for_retries(monkeypatch):
     assert client.post("/api/generate", json=body).json() == {"id": "job1"}
     assert client.post("/api/generate", json=body).json() == {"id": "job1"}
     assert len(calls) == 2
+
+
+def test_wake_route_starts_only_when_the_account_can_pay(monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+
+    wakes = []
+
+    async def fake_wake():
+        wakes.append(1)
+        return {"state": "ready", "etaSeconds": 0}
+
+    monkeypatch.setattr(main, "require_user", lambda request: 7)
+    monkeypatch.setattr(main.gpu, "wake", fake_wake)
+    monkeypatch.setattr(
+        main, "_generate_block",
+        lambda uid, seconds: main.JSONResponse(status_code=402, content={"credits": 0, "requiredCredits": 1}),
+    )
+    assert TestClient(main.app).post("/api/gpu/wake").status_code == 402
+    assert wakes == []
+    monkeypatch.setattr(main, "_generate_block", lambda uid, seconds: None)
+    assert TestClient(main.app).post("/api/gpu/wake").json()["state"] == "ready"
+    assert wakes == [1]
+
+
+def test_generate_checks_credits_before_waking(monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+
+    wakes = []
+
+    async def fake_wake():
+        wakes.append(1)
+        return {"state": "starting", "etaSeconds": 60}
+
+    monkeypatch.setattr(main, "require_user", lambda request: 7)
+    monkeypatch.setattr(main, "gpu_autosleep_enabled", lambda: True)
+    monkeypatch.setattr(main.gpu, "wake", fake_wake)
+    monkeypatch.setattr(
+        main, "_generate_block",
+        lambda uid, seconds: main.JSONResponse(status_code=402, content={"credits": 0, "requiredCredits": 2}),
+    )
+    response = TestClient(main.app).post("/api/generate", json={"prompt": "x", "seconds": 10})
+    assert response.status_code == 402
+    assert wakes == []

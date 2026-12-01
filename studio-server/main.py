@@ -267,6 +267,29 @@ def require_owner(request: Request) -> dict[str, Any]:
     return user
 
 
+def _generate_block(uid: int, seconds: int) -> JSONResponse | None:
+    """402 when this account cannot pay for a clip. Does not debit.
+
+    Wake and generate both call this before starting the GPU. The debit still happens
+    under the row lock once the pod can accept the job.
+    """
+    user = fetch_user(uid)
+    if not user:
+        raise HTTPException(status_code=401, detail="Войди через Google, чтобы продолжить.")
+    cost = credit_cost(seconds)
+    credits = int(user["credits"] or 0)
+    if is_free_email(user.get("email")) or credits >= cost:
+        return None
+    return JSONResponse(
+        status_code=402,
+        content={
+            "message": f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
+            "credits": credits,
+            "requiredCredits": cost,
+        },
+    )
+
+
 def fetch_user(uid: int) -> dict[str, Any] | None:
     with connect() as conn:
         with conn.cursor() as cur:
@@ -503,7 +526,10 @@ async def api_gpu_status(request: Request) -> dict[str, Any]:
 
 @app.post("/api/gpu/wake")
 async def api_gpu_wake(request: Request) -> Any:
-    require_user(request)
+    uid = require_user(request)
+    blocked = _generate_block(uid, 5)
+    if blocked:
+        return blocked
     try:
         st = await gpu.wake()
     except GpuError:
@@ -879,7 +905,11 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     seconds = max(5, int(body.get("seconds") or 5))
     cost = credit_cost(seconds)
     if gpu_autosleep_enabled():
-        # Wake the pod first and charge nothing until it can take the job.
+        # Do not start a paid GPU for an account that cannot generate. Charge nothing
+        # until the pod can take the job; the debit below still owns the row lock.
+        blocked = _generate_block(uid, seconds)
+        if blocked:
+            return blocked
         try:
             st = await gpu.wake()
         except GpuError:
@@ -1114,8 +1144,15 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
         await pod_request("DELETE", "/videos/" + job_id)
     except httpx.HTTPError:
         pass
+    copy = archiver.forget(job_id)
+    if copy is not None and not copy.done():
+        try:
+            await copy
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
     media_store.remove(job_id)
-    archiver.forget(job_id)
     store = media_store.r2_store()
     if store:
         try:
