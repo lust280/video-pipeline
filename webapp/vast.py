@@ -315,8 +315,11 @@ def run_vast(manifest: dict, out_path: Path, s: Settings, job_id: str, progress:
         else:
             vast = VastClient(s.vast_api_key, s.vast_api_base)
             if manifest.get("existing_gpu_only"):
-                existing = find_reusable_instance([i for i in vast.list_instances()
-                                                    if i.get("actual_status") == "running"])
+                existing = find_reusable_instance([
+                    instance for instance in vast.list_instances()
+                    if instance.get("actual_status") == "running"
+                    and not str(instance.get("label") or "").startswith("video-pipeline-seedvr-")
+                ])
                 url = comfy_url_from_instance(existing, s.comfy_scheme) if existing else None
                 if not url:
                     raise VastError("The fixed-camera profile requires an existing running GPU.")
