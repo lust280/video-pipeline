@@ -1615,7 +1615,8 @@ async def api_status(request: Request, job_id: str) -> Any:
         raise HTTPException(status_code=res.status_code, detail="Не удалось получить статус.")
     data = res.json()
     if isinstance(data, dict) and data.get("state") == "done":
-        await _store_ready_video(uid, job_id, data)
+        if not await _store_ready_video(uid, job_id, data):
+            data = {**data, "state": "finishing", "message": "Сохраняю готовый видеофайл…"}
     elif isinstance(data, dict):
         _update_video_from_status(job_id, data)
     if isinstance(data, dict) and data.get("partUrls"):
@@ -1680,13 +1681,14 @@ async def api_video(request: Request, job_id: str) -> Any:
     elif needs_file:
         res = await pod_request("GET", "/video/" + job_id)
         if res.status_code == 200:
-            data = res.json() or {}
-            _save_pod_video(uid, job_id, data)
-            video = _load_video(uid, job_id) or video
+            data = res.json()
+            if isinstance(data, dict) and data.get("url"):
+                await asyncio.to_thread(_save_pod_video, uid, job_id, data)
+                video = _load_video(uid, job_id) or video
     if video.get("state") == "done":
         media_id = f"pp-{job_id}" if video.get("mode") == "enhance" else None
         _schedule_archive(job_id, media_id=media_id)
-    return rewrite_media(video) if video.get("state") == "done" or video.get("url") else None
+    return rewrite_media(video) if video.get("url") else None
 
 
 @app.get("/api/videos")

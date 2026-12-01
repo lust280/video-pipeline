@@ -1,4 +1,4 @@
-import {generate, enhanceVideo, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset, getWorkspace, saveWorkspace, migrateWorkspace} from './api.js';
+import {generate, newRequestId, enhanceVideo, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset, getWorkspace, saveWorkspace, migrateWorkspace} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -1049,10 +1049,12 @@ async function insertPlan(idea, templateId) {
   if (chatId === chat.id) renderThread();
   return item;
 }
+const runningPlans = new Set();
 async function runPlan(item) {
   const plan = item?.plan;
-  if (!plan?.prompt || item.running || item.done) return;
-  item.running = true;
+  if (!plan?.prompt || runningPlans.has(item.id) || item.done) return;
+  runningPlans.add(item.id);
+  if (plan.pipeline !== 'director' && !item.requestId) item.requestId = newRequestId();
   saveChats();
   renderThread();
   try {
@@ -1064,22 +1066,23 @@ async function runPlan(item) {
       }
       const seed = plan.seed || Math.floor(Math.random() * 1e9);
       plan.seed = seed;
+      item.stills ||= [];
       let previousUrl = null;
       const count = plan.stills || (plan.film && plan.film.stills) || 4;
       for (let index = 0; index < count; index++) {
-        const result = await requestDirectorStill({plan, seed, index, previousUrl});
-        previousUrl = result?.pod?.url || null;
-        if (previousUrl) {
-          item.stills = item.stills || [];
-          item.stills[index] = previousUrl;
+        if (!item.stills[index]) {
+          const result = await requestDirectorStill({plan, seed, index, previousUrl});
+          if (!result?.pod?.url) throw new Error('Сервер не вернул кадр ' + (index + 1) + '.');
+          item.stills[index] = result.pod.url;
           saveChats();
           renderThread();
         }
+        previousUrl = item.stills[index];
       }
       item.done = true;
       return;
     }
-    let image = attachment?.url || item.image || null;
+    let image = (chatId === targetId ? attachment?.url : null) || item.image || null;
     if (!image && plan.scene?.assetId) {
       const file = await fetch('/api/assets/' + encodeURIComponent(plan.scene.assetId), {credentials: 'include'});
       if (file.ok) {
@@ -1094,12 +1097,12 @@ async function runPlan(item) {
     let prompt = plan.prompt;
     if (plan.scene?.character) prompt += '\nПерсонаж: ' + plan.scene.character;
     if (plan.scene?.room) prompt += '\nКомната: ' + plan.scene.room;
-    await send(prompt, plan.seconds, image, targetId, plan.mode === 'transform' ? 'transform' : 'video', null, {secondsLocked: true});
+    await send(prompt, plan.seconds, image, targetId, plan.mode === 'transform' ? 'transform' : 'video', null, {secondsLocked: true, clientRequestId: item.requestId});
     item.done = true;
   } catch (error) {
     throw error;
   } finally {
-    item.running = false;
+    runningPlans.delete(item.id);
     saveChats();
     renderThread();
   }
@@ -1174,16 +1177,16 @@ function renderPlanMessage(item) {
       answer.append(refs);
     }
     const actions = node('div', 'video-actions');
-    const go = button(item.running ? 'Запускаю…' : item.done ? 'Запущено' : plan.pipeline === 'director' ? 'Создать кадры' : 'Создать видео', () => runPlan(item).catch(showGenerationError));
-    go.disabled = Boolean(item.running || item.done);
+    const go = button(runningPlans.has(item.id) ? 'Запускаю…' : item.done ? (plan.pipeline === 'director' ? 'Кадры готовы' : 'Запущено') : plan.pipeline === 'director' ? 'Создать кадры' : 'Создать видео', () => runPlan(item).catch(showGenerationError));
+    go.disabled = Boolean(runningPlans.has(item.id) || item.done);
     const edit = button('Изменить план', () => {
       item.editing = true;
       renderThread();
     });
-    edit.disabled = Boolean(item.running);
+    edit.disabled = Boolean(runningPlans.has(item.id) || item.done);
     actions.append(go, edit);
     answer.append(actions);
-    if (item.done) answer.append(node('p', '', 'Генерация запущена. Кредиты списываются только за ролик.'));
+    if (item.done && plan.pipeline === 'director') answer.append(node('p', '', 'Кадры готовы. Сборка MP4 в этом режиме пока недоступна.'));
   }
   return [user, answer];
 }
@@ -1461,7 +1464,7 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     const context = source === chat.items[0] ? original : original + '\nPrevious version request: ' + source.prompt;
     generationPrompt = 'Requested change: ' + prompt + '\nVideo context: ' + context;
   }
-  const result = await generate(generationPrompt, seconds, image, {mode, secondsLocked: Boolean(options.secondsLocked), onWaking: text => announce(text)});
+  const result = await generate(generationPrompt, seconds, image, {mode, secondsLocked: Boolean(options.secondsLocked), clientRequestId: options.clientRequestId, onWaking: text => announce(text)});
   if (Number.isFinite(result.credits)) {
     session.credits = result.credits;
     renderAccount();
@@ -1471,7 +1474,9 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     chats.unshift(chat);
   }
   const billedSeconds = Number.isFinite(Number(result.seconds)) ? Number(result.seconds) : seconds;
-  chat.items.push({id:result.id,prompt,seconds:billedSeconds,image,mode, ...(options.secondsLocked && {secondsLocked: true}), ...(source && {generationPrompt, previousId:source.id})});
+  if (!chat.items.some(item => item.id === result.id)) {
+    chat.items.push({id:result.id,prompt,seconds:billedSeconds,image,mode, ...(options.secondsLocked && {secondsLocked: true}), ...(source && {generationPrompt, previousId:source.id})});
+  }
   saveChats();
   const sentDraft = read(draftKey(target), '');
   if (sentDraft.trim() === prompt) {

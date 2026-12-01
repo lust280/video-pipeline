@@ -39,3 +39,24 @@ def test_tracker_ignores_a_sleeping_pod(monkeypatch):
     monkeypatch.setattr(main, "_running_jobs", lambda: [("j1", 5, "video")])
     monkeypatch.setattr(main, "pod_request", asleep)
     assert asyncio.run(main._track_once()) == 1
+
+
+def test_status_waits_for_the_mp4_before_reporting_done(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "require_user", lambda request: 7)
+    monkeypatch.setattr(main, "_load_video", lambda *args: {"mode": "video", "state": "running"})
+    writes = []
+    monkeypatch.setattr(main, "_save_pod_video", lambda *args: writes.append(args))
+    monkeypatch.setattr(main, "_update_video_from_status", lambda *args: None)
+
+    async def pod(method, path, **kwargs):
+        data = {"state": "done"} if path.startswith("/status/") else {}
+        return SimpleNamespace(status_code=200, content=b"x", json=lambda: data)
+
+    monkeypatch.setattr(main, "pod_request", pod)
+    client = TestClient(main.app)
+    assert client.get("/api/status/job").json()["state"] == "finishing"
+    assert client.get("/api/video/job").json() is None
+    assert writes == []
