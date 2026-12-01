@@ -22,7 +22,7 @@ def test_delete_requires_owner_token(monkeypatch):
 
 
 def test_delete_removes_only_completed_matching_objects():
-    queue, storage = Mock(), Mock()
+    queue, storage = MagicMock(), Mock()
     storage.key.side_effect = lambda id: f"jobs/{id}/output.mp4"
     db = MagicMock()
     queue._connect.return_value.__enter__.return_value = db
