@@ -157,6 +157,7 @@ def api_vast_cleanup(x_admin_token: str | None = Header(None)):
     return {"destroyed": _destroy_orphans("manual cleanup", force=True)}
 
 
+@app.get("/api/health")
 @app.get("/healthz")
 def healthz():
     return {"status": "ok", "version": __version__}
