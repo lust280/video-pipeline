@@ -6,7 +6,7 @@
 <title>Video Studio</title>
 <style>
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101014;color:#eee}
-*{box-sizing:border-box}body{margin:0}header{border-bottom:1px solid #2d2b37;padding:1rem clamp(1rem,5vw,4rem);font-weight:750}
+*{box-sizing:border-box}body{margin:0}header{display:flex;align-items:center;justify-content:space-between;gap:.8rem;border-bottom:1px solid #2d2b37;padding:1rem clamp(1rem,5vw,4rem);font-weight:750}
 main{width:min(760px,100%);margin:auto;min-height:calc(100dvh - 57px);display:flex;flex-direction:column;padding:1rem}
 h1{font-size:clamp(1.7rem,5vw,2.4rem);letter-spacing:-.04em;margin:1.75rem 0 .4rem}
 .muted{color:#aeabbc}#thread{flex:1;display:grid;align-content:start;gap:.8rem;margin:1.2rem 0}
@@ -18,10 +18,13 @@ textarea{resize:vertical;min-height:4rem}button,a.download{background:#ddc8fa;co
 button:disabled{opacity:.5;cursor:default}.row{display:flex;gap:.7rem;align-items:center;justify-content:space-between;flex-wrap:wrap}
 label{display:grid;gap:.3rem}.mode{min-width:min(100%,14rem)}[hidden]{display:none!important}.stop{background:#332c3d;color:#fff}
 .error{color:#ffc3ba;margin:0}
+dialog{background:#1b1922;color:#fff;border:1px solid #494456;border-radius:1rem;width:min(620px,96vw);max-height:85dvh}
+dialog::backdrop{background:#08080bd0}#library-list{display:grid;gap:.5rem;max-height:42dvh;overflow:auto;margin:1rem 0}
+#library-list label{display:flex;align-items:flex-start;gap:.6rem}#library-token{width:100%;padding:.55rem;border:1px solid #494456;border-radius:.5rem;background:#111014;color:inherit}
 </style>
 </head>
 <body>
-<header>Video Studio</header>
+<header><span>Video Studio</span><button class="stop" type="button" id="library-open">Управление роликами</button></header>
 <main>
 <section id="welcome"><h1>Какой ролик создаём?</h1><p class="muted">Опиши сцену и прикрепи опорные кадры для Wan 2.2.</p></section>
 <div id="thread" role="log" aria-live="polite"></div>
@@ -43,6 +46,14 @@ label{display:grid;gap:.3rem}.mode{min-width:min(100%,14rem)}[hidden]{display:no
 <p id="error" class="error" role="alert" hidden></p>
 </form>
 </main>
+<dialog id="library" aria-labelledby="library-title">
+<div class="row"><h2 id="library-title">Управление роликами</h2><button class="stop" id="library-close">Закрыть</button></div>
+<label><span><input id="library-all" type="checkbox"> Выбрать все готовые ролики</span></label>
+<div id="library-list"></div>
+<label>Ключ владельца<input id="library-token" type="password" autocomplete="off"></label>
+<p id="library-status" aria-live="polite"></p>
+<button id="library-delete" type="button" disabled>Удалить выбранные</button>
+</dialog>
 <script>
 const get = id => document.getElementById(id);
 const form = get('composer'), mode = get('mode'), frames = get('frames');
@@ -78,6 +89,8 @@ function message(prompt) {
   return box;
 }
 async function track(id, box) {
+  box.dataset.jobId = id;
+  box.previousElementSibling.dataset.jobId = id;
   const status = add(box, 'div', 'Ожидание…');
   const bar = add(box, 'progress');
   bar.max = 1;
@@ -156,6 +169,64 @@ form.onsubmit = async event => {
     await track(job.id, box);
   } catch (error) { add(box, 'p', error.message, 'error'); }
   finally { busy = false; refresh(); }
+};
+const library = get('library'), libraryList = get('library-list');
+const all = get('library-all'), deleteVideos = get('library-delete');
+const choices = () => [...libraryList.querySelectorAll('input[type="checkbox"]')];
+function syncLibrary() {
+  const boxes = choices(), selected = boxes.filter(box => box.checked).length;
+  all.checked = boxes.length > 0 && selected === boxes.length;
+  all.indeterminate = selected > 0 && selected < boxes.length;
+  deleteVideos.disabled = !selected;
+  deleteVideos.textContent = selected ? 'Удалить выбранные (' + selected + ')' : 'Удалить выбранные';
+}
+async function loadLibrary() {
+  libraryList.replaceChildren();
+  syncLibrary();
+  const status = get('library-status');
+  status.textContent = 'Загрузка…';
+  try {
+    const jobs = await api('/api/jobs');
+    for (const job of jobs.filter(item => item.state === 'done' && item.download_url)) {
+      const row = add(libraryList, 'label');
+      const box = add(row, 'input');
+      box.type = 'checkbox'; box.value = job.id;
+      box.onchange = syncLibrary;
+      const link = add(row, 'a', job.title || job.id);
+      link.href = '/?job=' + encodeURIComponent(job.id);
+      link.target = '_blank'; link.rel = 'noopener';
+    }
+    status.textContent = choices().length ? '' : 'Готовых роликов нет.';
+  } catch (error) { status.textContent = error.message; }
+}
+get('library-open').onclick = () => { library.showModal(); loadLibrary(); };
+get('library-close').onclick = () => library.close();
+library.onclose = () => { get('library-token').value = ''; };
+all.onchange = () => { choices().forEach(box => { box.checked = all.checked; }); syncLibrary(); };
+deleteVideos.onclick = async () => {
+  const ids = choices().filter(box => box.checked).map(box => box.value);
+  const token = get('library-token').value.trim(), status = get('library-status');
+  if (!token) { status.textContent = 'Введи ключ владельца.'; return; }
+  if (!ids.length || !confirm('Удалить ' + ids.length + ' роликов из хранилища без восстановления?')) return;
+  deleteVideos.disabled = all.disabled = true;
+  choices().forEach(box => { box.disabled = true; });
+  try {
+    const response = await fetch('/api/library/delete', {
+      method:'POST', headers:{'Content-Type':'application/json','X-Video-Library-Token':token},
+      body:JSON.stringify({ids})
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(typeof data.detail === 'string' ? data.detail : 'Удаление не выполнено.');
+    const deleted = new Set(data.deleted);
+    messages = messages.filter(item => !deleted.has(item.id));
+    save();
+    for (const box of document.querySelectorAll('[data-job-id]')) {
+      if (deleted.has(box.dataset.jobId)) box.remove();
+    }
+    await loadLibrary();
+    status.textContent = 'Удалено: ' + data.deleted.length + (data.skipped.length ? '. Пропущено: ' + data.skipped.length : '.');
+  } catch (error) { status.textContent = error.message; }
+  finally { all.disabled = false; choices().forEach(box => { box.disabled = false; }); syncLibrary(); }
 };
 async function restoreThread() {
   const linkedId = new URLSearchParams(location.search).get('job');

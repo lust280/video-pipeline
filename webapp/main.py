@@ -271,6 +271,22 @@ def api_list_jobs():
     return jobs.list()
 
 
+class DeleteVideosRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+@app.post("/api/library/delete")
+def api_delete_videos(req: DeleteVideosRequest, x_video_library_token: str | None = Header(None)):
+    token = os.environ.get("VIDEO_LIBRARY_TOKEN")
+    if not token or not x_video_library_token or not hmac.compare_digest(token.encode(), x_video_library_token.encode()):
+        raise HTTPException(403, "Требуется ключ владельца библиотеки.")
+    if not isinstance(jobs, SharedJobManager):
+        raise HTTPException(503, "Хранилище роликов недоступно.")
+    if any(not (value.isascii() and value.isalnum() and len(value) <= 64) for value in req.ids):
+        raise HTTPException(400, "Недопустимый ID ролика.")
+    return jobs.delete_completed_videos(req.ids)
+
+
 @app.get("/api/jobs/{job_id}")
 def api_job(job_id: str):
     job = jobs.get(job_id) if job_id.isalnum() else None

@@ -93,6 +93,23 @@ class SharedJobManager(JobManager):
     def list(self):
         return [self._job(row).public() for row in self.queue.list()]
 
+    def delete_completed_videos(self, ids):
+        deleted, skipped = [], []
+        for job_id in dict.fromkeys(ids):
+            with self.queue._connect() as db:
+                row = db.execute(
+                    "SELECT state, video_key FROM video_studio_jobs WHERE id=%s FOR UPDATE",
+                    (job_id,),
+                ).fetchone()
+                key = self.videos.key(job_id)
+                if not row or row["state"] != DONE or row["video_key"] != key:
+                    skipped.append(job_id)
+                    continue
+                self.videos.client.delete_object(Bucket=self.videos.bucket, Key=key)
+                db.execute("DELETE FROM video_studio_jobs WHERE id=%s", (job_id,))
+                deleted.append(job_id)
+        return {"deleted": deleted, "skipped": skipped}
+
     def cancel(self, job_id):
         return self.queue.cancel(job_id)
 
