@@ -226,7 +226,8 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .duration-options button[aria-checked=true] { background: var(--active); color: var(--ink); }
 .mode-options { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 0 4px 8px; }
 .mode-options button { justify-content: center; min-height: 38px; padding: 6px 8px; background: var(--soft); font-size: .78rem; font-weight: 650; }
-.mode-options button[aria-checked=true] { background: var(--active); color: var(--ink); }
+.mode-options button[aria-checked=true],
+#autonomy-options button[aria-pressed=true] { background: var(--active); color: var(--ink); }
 
 .waveform {
   flex: 1 1 auto;
