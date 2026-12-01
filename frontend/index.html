@@ -61,7 +61,7 @@
         </section>
       </div>
       <div class="side-footer">
-        <div class="profile"><span class="avatar" aria-hidden="true">Г</span><div><strong>Гость</strong><small>Баланс · —</small></div></div>
+        <button type="button" class="profile" id="side-profile" aria-haspopup="dialog" aria-controls="settings"><span class="avatar" id="side-avatar" aria-hidden="true">Г</span><span class="profile-text"><strong id="side-name">Гость</strong><small id="side-balance">Баланс · —</small></span></button>
         <button class="settings-button" id="settings-button" type="button"><svg aria-hidden="true"><use href="#i-settings"/></svg> Настройки</button>
       </div>
     </aside>
@@ -134,6 +134,8 @@
       <div class="account-settings" id="account-settings">
         <p id="account-status">Чтобы создавать видео, войди через Google.</p>
         <a class="solid account-login-settings" id="settings-login" href="/auth/google">Войти через Google</a>
+        <a class="plain" id="settings-register" href="/auth/google">Регистрация</a>
+        <a class="plain" id="switch-account" href="/auth/google" hidden>Сменить аккаунт</a>
         <div id="credit-packs" class="credit-packs" hidden></div>
         <div id="payment-history" hidden>
           <p>История платежей</p>

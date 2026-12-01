@@ -1884,7 +1884,7 @@ def _build_id() -> str:
     return format(newest // 1_000_000, "x")
 
 
-NO_CACHE = {"Cache-Control": "no-cache"}
+NO_CACHE = {"Cache-Control": "no-cache, must-revalidate"}
 _SHELL_FILES = (".html", ".js", ".css", ".json", ".webmanifest")
 
 

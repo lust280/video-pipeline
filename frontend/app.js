@@ -126,6 +126,7 @@ color.addEventListener('change', applyTheme);
 applyTheme();
 
 function setMenu(open) {
+  if ($('shell').classList.contains('guest')) open = false;
   $('shell').classList.toggle('menu-open', open);
   $('scrim').hidden = !open || desktop.matches;
   $('menu-button').setAttribute('aria-expanded', String(open));
@@ -151,7 +152,9 @@ document.addEventListener('keydown', event => {
     $('menu-button').focus();
   }
 });
-$('settings-button').onclick = () => $('settings').showModal();
+function openAccount() { $('settings').showModal(); }
+$('settings-button').onclick = openAccount;
+$('side-profile').onclick = openAccount;
 $('clear-chats').onclick = () => {
   if (!chats.length) {
     announce('Чатов нет.');
@@ -1767,12 +1770,32 @@ function creditsLabel(count, unlimited) {
   else if (last >= 2 && last <= 4) word = 'кредита';
   return value + ' ' + word;
 }
+function renderSideProfile() {
+  const name = $('side-name');
+  const balance = $('side-balance');
+  const avatar = $('side-avatar');
+  if (!name || !balance || !avatar) return;
+  const user = session.user;
+  if (!user) {
+    avatar.textContent = 'Г';
+    name.textContent = 'Гость';
+    balance.textContent = 'Баланс · —';
+    return;
+  }
+  const label = user.name || user.email || 'Аккаунт';
+  avatar.textContent = (label.trim().charAt(0) || 'А').toUpperCase();
+  name.textContent = label;
+  balance.textContent = session.unlimited ? 'Баланс · Безлимит' : 'Баланс · ' + creditsLabel(session.credits, false);
+}
 function renderAccount() {
   const user = session.user;
+  renderSideProfile();
   $('sign-in').hidden = Boolean(user);
   $('composer-wrap').hidden = !user;
   $('menu-button').hidden = !user;
   $('shell').classList.toggle('guest', !user);
+  if (!user) setMenu(false);
+  else if (desktop.matches) setMenu(true);
   $('login-button').hidden = Boolean(user);
   $('account-user').hidden = !user;
   if (user) {
@@ -1785,9 +1808,13 @@ function renderAccount() {
   const packs = $('credit-packs');
   const logoutButton = $('logout-button');
   const settingsLogin = $('settings-login');
+  const registerLink = $('settings-register');
+  const switchAccount = $('switch-account');
   if (user) {
     status.textContent = (user.name || user.email || 'Аккаунт') + ' · ' + creditsLabel(session.credits, session.unlimited) + (session.unlimited ? '. Генерация без списания кредитов.' : '. 1 кредит = 5 секунд (10 с = 2, 30 с = 6, минута = 12). Режим «было → стало» по той же цене.');
     settingsLogin.hidden = true;
+    if (registerLink) registerLink.hidden = true;
+    if (switchAccount) switchAccount.hidden = false;
     logoutButton.hidden = false;
     const ownerLink = $('owner-costs-link');
     if (ownerLink) ownerLink.hidden = !Boolean(session.unlimited || (user && user.owner));
@@ -1809,6 +1836,8 @@ function renderAccount() {
   } else {
     status.textContent = 'Чтобы создавать видео, войди через Google.';
     settingsLogin.hidden = false;
+    if (registerLink) registerLink.hidden = false;
+    if (switchAccount) switchAccount.hidden = true;
     logoutButton.hidden = true;
     packs.hidden = true;
     packs.replaceChildren();
@@ -1865,7 +1894,7 @@ $('logout-button').onclick = async () => {
     location.assign('/');
   } catch (error) { announce(error.message); }
 };
-$('account-user').onclick = () => $('settings').showModal();
+$('account-user').onclick = openAccount;
 
 async function initialize() {
   setDurationChip();
@@ -2007,7 +2036,7 @@ async function checkBuild(registration) {
 }
 if ('serviceWorker' in navigator) {
   const hadController = Boolean(navigator.serviceWorker.controller);
-  navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'}).then(registration => {
+  navigator.serviceWorker.register('./sw.js?v=' + encodeURIComponent(BUILD || 'dev'), {updateViaCache: 'none'}).then(registration => {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') checkBuild(registration);
     });
