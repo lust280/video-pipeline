@@ -54,7 +54,13 @@
       <header class="topbar">
         <button class="icon-button" id="menu-button" aria-label="Меню" aria-controls="sidebar" aria-expanded="false" type="button"><svg><use href="#i-menu"/></svg></button>
         <div class="brand"><img class="mascot" src="assets/mascot.svg" width="32" height="32" alt=""><span>Video Studio</span></div>
-        <span></span>
+        <div class="account" id="account">
+          <a class="account-login" id="login-button" href="/auth/google">Войти</a>
+          <div class="account-user" id="account-user" hidden>
+            <span class="credits" id="credits"></span>
+            <img class="avatar" id="account-avatar" width="32" height="32" alt="">
+          </div>
+        </div>
       </header>
       <main class="feed" id="feed">
         <section class="welcome" id="welcome" aria-labelledby="welcome-title">
@@ -117,6 +123,12 @@
   <dialog id="settings" aria-labelledby="settings-title">
     <form method="dialog">
       <h2 id="settings-title">Настройки</h2>
+      <div class="account-settings" id="account-settings">
+        <p id="account-status">Чтобы создавать видео, войди через Google.</p>
+        <a class="solid account-login-settings" id="settings-login" href="/auth/google">Войти через Google</a>
+        <div id="credit-packs" class="credit-packs" hidden></div>
+        <button class="plain" id="logout-button" type="button" hidden>Выйти</button>
+      </div>
       <label for="theme">Тема</label>
       <select id="theme"><option value="system">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
       <button class="plain danger-plain" id="clear-chats" type="button">Удалить все чаты</button>

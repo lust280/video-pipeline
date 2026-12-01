@@ -1,6 +1,6 @@
 const API_BASE = String(
   (typeof window !== 'undefined' && window.VIDEO_API_BASE) ||
-  'https://4x64rlqm554zsm-19123.proxy.runpod.net'
+  (typeof location !== 'undefined' && location.origin ? location.origin + '/api' : '')
 ).replace(/\/$/, '');
 
 function sleep(ms) {
@@ -27,7 +27,7 @@ async function request(path, options = {}) {
   let lastError = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const response = await fetch(API_BASE + path, {...fetchOptions, headers});
+      const response = await fetch(API_BASE + path, {...fetchOptions, headers, credentials: 'include'});
       if (response.status === 204) return null;
       const text = await response.text();
       let data = null;
@@ -113,4 +113,23 @@ export async function listVideos() {
 
 export async function deleteVideo(id) {
   await request('/videos/' + encodeURIComponent(id), {method: 'DELETE'});
+}
+
+export async function getMe() {
+  const data = await request('/me');
+  return data || {user: null, credits: 0, packs: []};
+}
+
+export async function logout() {
+  const response = await fetch('/auth/logout', {method: 'POST', credentials: 'include'});
+  if (!response.ok) throw new Error('Не удалось выйти.');
+}
+
+export async function startCheckout(pack) {
+  const result = await request('/credits/checkout', {
+    method: 'POST',
+    body: JSON.stringify({pack}),
+  });
+  if (!result?.url) throw new Error('Нет ссылки на оплату.');
+  return result.url;
 }

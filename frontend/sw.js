@@ -8,6 +8,7 @@ const API_HOSTS = new Set([
 
 function isApiOrMedia(url) {
   if (API_HOSTS.has(url.host)) return true;
+  if (url.origin === self.location.origin && /^\/(api|auth)(\/|$)/.test(url.pathname)) return true;
   return /\/(generate|status|videos?|media|health)(\/|$)/.test(url.pathname) &&
     url.origin !== self.location.origin;
 }
