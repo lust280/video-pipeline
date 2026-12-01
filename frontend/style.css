@@ -275,7 +275,16 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
   /* Fixed drawer must not take flex width, or the main column + drawer overflow the iPhone viewport. */
   .shell { display: block; }
   aside { flex: none; }
-  .main { width: 100%; }
+  .main {
+    --mobile-topbar-height: calc(64px + env(safe-area-inset-top, 0px));
+    width: 100%;
+    padding-block-start: var(--mobile-topbar-height);
+  }
+  .topbar {
+    position: fixed;
+    inset: 0 0 auto;
+    block-size: var(--mobile-topbar-height);
+  }
 }
 
 .chip { cursor: pointer; border: 0; font: inherit; }
