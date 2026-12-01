@@ -1229,6 +1229,10 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
     generationPrompt = 'Requested change: ' + prompt + '\nVideo context: ' + context;
   }
   const result = await generate(generationPrompt, seconds, image, {mode, onWaking: text => announce(text)});
+  if (Number.isFinite(result.credits)) {
+    session.credits = result.credits;
+    renderAccount();
+  }
   if (!chat) {
     chat = {id:result.id,title:chatTitleFromPrompt(prompt),items:[]};
     chats.unshift(chat);
