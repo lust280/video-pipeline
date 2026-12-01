@@ -388,7 +388,7 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 }
 .scene-tile video, .scene-tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .scene-tile:disabled { opacity: 1; cursor: default; }
-.scene-tile[data-state=pending] { opacity: .55; }
+.scene-tile[data-state=pending] { opacity: .7; }
 .scene-tile .tile-num {
   position: absolute; top: 4px; left: 6px; z-index: 2; font-size: .68rem; font-weight: 700; color: var(--quiet);
 }
@@ -415,7 +415,7 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .tile-dots i:nth-child(9) { animation-delay: .96s; }
 @keyframes tile-blink { 0%, 100% { opacity: .2; transform: scale(.7); } 50% { opacity: 1; transform: scale(1.15); } }
 .tile-bar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; height: 4px; background: #0003; display: none; }
-.scene-tile[data-state=active] .tile-bar { display: block; }
+.scene-tile[data-state=active] .tile-bar, .scene-tile[data-state=pending] .tile-bar { display: block; }
 .tile-bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s ease; }
 .scene-tile.indeterminate .tile-bar > i { animation: tile-slide 1.4s ease-in-out infinite; width: 40% !important; }
 @keyframes tile-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
@@ -425,3 +425,10 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .gen-stale { margin: 0; padding: 8px 10px; border-radius: 10px; background: #fdecea; color: #8a1c14; font-size: .85rem; }
 [data-theme=dark] .gen-stale { background: #3a1f1c; color: #ffb4ab; }
 .gen-wait { margin: 0; font-size: .8rem; color: var(--quiet); }
+
+.update-bar {
+  position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 30;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px 10px 16px; border-radius: 16px; background: var(--ink); color: var(--bg); font-size: .9rem;
+}
+.update-reload { padding: 8px 14px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 650; }

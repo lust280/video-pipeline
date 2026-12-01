@@ -1,4 +1,4 @@
-const CACHE = 'video-studio-v36';
+const CACHE = 'video-studio-v37';
 const FILES = ['./', './index.html', './style.css', './app.js', './api.js', './manifest.webmanifest', './manifest.json',
   './assets/mascot.svg', './assets/icon-192.png', './assets/icon-512.png',
   './assets/bakery.jpg', './assets/interior.jpg', './assets/demo.mp4'];
@@ -43,7 +43,7 @@ self.addEventListener('fetch', event => {
         }
         return fresh;
       } catch {
-        return (await caches.match(request, {ignoreSearch: request.mode === 'navigate'})) || Response.error();
+        return (await caches.match(request, {ignoreSearch: true})) || Response.error();
       }
     })());
     return;
