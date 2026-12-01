@@ -1747,8 +1747,26 @@ function creditsLabel(count, unlimited) {
   else if (last >= 2 && last <= 4) word = 'кредита';
   return value + ' ' + word;
 }
+function renderSideProfile() {
+  const name = $('side-name');
+  const balance = $('side-balance');
+  const avatar = $('side-avatar');
+  if (!name || !balance || !avatar) return;
+  const user = session.user;
+  if (!user) {
+    avatar.textContent = 'Г';
+    name.textContent = 'Гость';
+    balance.textContent = 'Баланс · —';
+    return;
+  }
+  const label = user.name || user.email || 'Аккаунт';
+  avatar.textContent = (label.trim().charAt(0) || 'А').toUpperCase();
+  name.textContent = label;
+  balance.textContent = session.unlimited ? 'Баланс · Безлимит' : 'Баланс · ' + creditsLabel(session.credits, false);
+}
 function renderAccount() {
   const user = session.user;
+  renderSideProfile();
   $('sign-in').hidden = Boolean(user);
   $('composer-wrap').hidden = !user;
   $('menu-button').hidden = !user;
@@ -1987,7 +2005,7 @@ async function checkBuild(registration) {
 }
 if ('serviceWorker' in navigator) {
   const hadController = Boolean(navigator.serviceWorker.controller);
-  navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'}).then(registration => {
+  navigator.serviceWorker.register('./sw.js?v=' + encodeURIComponent(BUILD || 'dev'), {updateViaCache: 'none'}).then(registration => {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') checkBuild(registration);
     });
