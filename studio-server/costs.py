@@ -27,7 +27,7 @@ def unit_price_for_reason(reason: str | None, packs: dict[str, dict[str, Any]]) 
         if pack_id in packs:
             return pack_unit_price(packs[pack_id])
         # unknown paid pack: conservative estimate at the cheapest listed rate
-        # (Studio, currently 79.99/250 = $0.32 per credit)
+        # (Studio, currently 99.99/250 = $0.40 per credit)
         if "studio" in packs:
             return pack_unit_price(packs["studio"])
         return 0.0

@@ -45,9 +45,9 @@ FRONTEND_DIR = Path(os.environ.get("FRONTEND_DIR") or (Path(__file__).resolve().
 STRIPE_SECRET_KEY = os.environ.get("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
 CREDIT_PACKS = {
-    "start": {"credits": 20, "amount": 799, "currency": "usd", "name": "Start · 20 кредитов", "env": "STRIPE_PRICE_START"},
-    "creator": {"credits": 100, "amount": 3499, "currency": "usd", "name": "Creator · 100 кредитов", "env": "STRIPE_PRICE_CREATOR"},
-    "studio": {"credits": 250, "amount": 7999, "currency": "usd", "name": "Studio · 250 кредитов", "env": "STRIPE_PRICE_STUDIO"},
+    "start": {"credits": 20, "amount": 999, "currency": "usd", "name": "Start · 20 кредитов", "env": "STRIPE_PRICE_START"},
+    "creator": {"credits": 100, "amount": 4999, "currency": "usd", "name": "Creator · 100 кредитов", "env": "STRIPE_PRICE_CREATOR"},
+    "studio": {"credits": 250, "amount": 9999, "currency": "usd", "name": "Studio · 250 кредитов", "env": "STRIPE_PRICE_STUDIO"},
 }
 
 SCHEMA = """
