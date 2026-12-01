@@ -1,7 +1,8 @@
 import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout} from './api.js';
 
 const $ = id => document.getElementById(id);
-const CHAT_KEY = 'video-studio-demo-chats-v1';
+const CHAT_KEY = 'video-studio-chats';
+const DRAFT_KEY = 'video-studio-draft';
 const THEME_KEY = 'video-studio-demo-theme';
 const DURATION_KEY = 'video-studio-duration';
 const MODE_KEY = 'video-studio-mode';
@@ -24,7 +25,7 @@ const desktop = matchMedia('(min-width: 900px)');
 const color = matchMedia('(prefers-color-scheme: dark)');
 const activeJobs = new Map();
 let videos = new Map();
-let chats = read(CHAT_KEY, []);
+let chats = [];
 if (!Array.isArray(chats)) chats = [];
 let chatId = null, attachment = null, pending = false;
 let theme = read(THEME_KEY, 'system');
@@ -33,7 +34,6 @@ if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
 let selectedMode = read(MODE_KEY, 'video');
 let session = {user: null, credits: 0, unlimited: false, packs: []};
 if (selectedMode !== 'transform') selectedMode = 'video';
-try { chatId = sessionStorage.getItem('video-studio-active-chat'); } catch {}
 
 function read(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -134,7 +134,25 @@ document.addEventListener('pointerdown', event => {
 });
 
 function currentChat() { return chats.find(chat => chat.id === chatId); }
-function saveChats() { write(CHAT_KEY, chats); }
+function userKey(key) {
+  return key + ':' + session.user.id;
+}
+function saveChats() { write(userKey(CHAT_KEY), chats); }
+function draftKey(id) {
+  return userKey(DRAFT_KEY) + (id ? ':chat:' + id : ':new');
+}
+function saveDraft() {
+  if (!session.user) return;
+  const text = $('prompt').value;
+  if (text) write(draftKey(chatId), text);
+  else {
+    try { localStorage.removeItem(draftKey(chatId)); } catch {}
+  }
+}
+function loadDraft() {
+  $('prompt').value = session.user ? read(draftKey(chatId), '') : '';
+}
+$('prompt').addEventListener('input', saveDraft);
 function chatTitleFromPrompt(text) {
   const words = String(text || '').trim().split(/\s+/).filter(Boolean);
   if (!words.length) return 'Новый чат';
@@ -228,12 +246,14 @@ function openChatMenu(id, anchor) {
 function deleteChat(id) {
   closeChatMenu();
   const wasCurrent = chatId === id;
+  try { localStorage.removeItem(draftKey(id)); } catch {}
   chats = chats.filter(chat => chat.id !== id);
   saveChats();
   if (wasCurrent) {
     chatId = null;
     sourceItem = null;
-    try { sessionStorage.removeItem('video-studio-active-chat'); } catch {}
+    loadDraft();
+    try { sessionStorage.removeItem(userKey('video-studio-active-chat')); } catch {}
     renderThread();
   }
   renderChats();
@@ -241,11 +261,15 @@ function deleteChat(id) {
 }
 function deleteAllChats() {
   closeChatMenu();
+  for (const chat of chats) {
+    try { localStorage.removeItem(draftKey(chat.id)); } catch {}
+  }
   chats = [];
   saveChats();
   chatId = null;
   sourceItem = null;
-  try { sessionStorage.removeItem('video-studio-active-chat'); } catch {}
+  loadDraft();
+  try { sessionStorage.removeItem(userKey('video-studio-active-chat')); } catch {}
   renderThread();
   renderChats();
   announce('Все чаты удалены.');
@@ -277,12 +301,17 @@ function bindLongPress(el, fn) {
   el.addEventListener('contextmenu', event => event.preventDefault());
 }
 function showChat(id) {
-  if (chatId !== id) sourceItem = null;
-  chatId = id;
+  if (chatId !== id) {
+    saveDraft();
+    sourceItem = null;
+    setAttachment(null);
+    chatId = id;
+    loadDraft();
+  }
   renderSource();
   try {
-    if (id) sessionStorage.setItem('video-studio-active-chat', id);
-    else sessionStorage.removeItem('video-studio-active-chat');
+    if (id) sessionStorage.setItem(userKey('video-studio-active-chat'), id);
+    else sessionStorage.removeItem(userKey('video-studio-active-chat'));
   } catch {}
   if (!desktop.matches) setMenu(false);
   renderThread();
@@ -292,12 +321,12 @@ function showChat(id) {
 $('new-chat').onclick = () => {
   showChat(null);
   setAttachment(null);
-  $('prompt').value = '';
   $('prompt').focus();
 };
 $('examples').onclick = event => {
   if (event.target.tagName !== 'BUTTON') return;
   $('prompt').value = event.target.textContent;
+  saveDraft();
   $('prompt').focus();
 };
 
@@ -724,7 +753,12 @@ async function send(prompt, seconds, image, target = chatId, mode = selectedMode
   }
   chat.items.push({id:result.id,prompt,seconds,image,mode, ...(source && {generationPrompt, previousId:source.id})});
   saveChats();
-  if (chatId === target) showChat(chat.id);
+  const sentDraft = read(draftKey(target), '');
+  if (sentDraft.trim() === prompt) {
+    try { localStorage.removeItem(draftKey(target)); } catch {}
+    if (chatId === target && $('prompt').value.trim() === prompt) $('prompt').value = '';
+  }
+  if (chatId === target) { setAttachment(null); showChat(chat.id); }
   else renderChats();
   track(result.id);
 }
@@ -733,6 +767,7 @@ $('composer').onsubmit = async event => {
   stopRecording();
   const prompt = $('prompt').value.trim();
   if (pending || !prompt) return;
+  saveDraft();
   pending = true;
   $('send').disabled = true;
   announce();
@@ -740,8 +775,7 @@ $('composer').onsubmit = async event => {
     const source = activeSource();
     await send(prompt, selectedSeconds, attachment?.url || source?.image || null, chatId, selectedMode, source);
     if (sourceItem === source) selectSource(null);
-    if ($('prompt').value.trim() === prompt) $('prompt').value = '';
-    setAttachment(null);
+
   } catch (error) { announce(error.message); }
   finally { pending = false; $('send').disabled = false; }
 };
@@ -1014,6 +1048,7 @@ if (Speech) {
       else interim += (interim ? ' ' : '') + text;
     }
     $('prompt').value = [recBase, finals, interim].filter(Boolean).join(' ').slice(0, 4000);
+    saveDraft();
     $('prompt').focus();
   };
 }
@@ -1120,9 +1155,25 @@ async function initialize() {
     renderThread();
     return;
   }
+  chats = read(userKey(CHAT_KEY), []);
+  try { chatId = sessionStorage.getItem(userKey('video-studio-active-chat')); } catch {}
+  if (!currentChat()) chatId = null;
+  loadDraft();
   if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
   if (new URLSearchParams(location.search).get('credits') === 'cancel') announce('Оплата отменена.');
-  try { await refreshVideos(); } catch (error) { announce(error.message); }
+  try {
+    await refreshVideos();
+    const migrationKey = userKey('video-studio-history-migrated');
+    if (!read(migrationKey, false)) {
+      const knownIds = new Set(chats.flatMap(chat => chat.items.map(item => item.id)));
+      for (const oldChat of read('video-studio-demo-chats-v1', [])) {
+        const items = oldChat.items.filter(item => videos.has(item.id) && !knownIds.has(item.id));
+        if (items.length) chats.push({id: items[0].id, title: chatTitleFromPrompt(items[0].prompt), items});
+      }
+      saveChats();
+      write(migrationKey, true);
+    }
+  } catch (error) { announce(error.message); }
   renderGallery();
   renderChats();
   renderThread();
