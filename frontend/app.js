@@ -141,13 +141,44 @@ function chatTitleFromPrompt(text) {
   return words.slice(0, 5).join(' ');
 }
 function displayChatTitle(chat) {
-  return chatTitleFromPrompt(chat?.title || chat?.items?.[0]?.prompt || '');
+  return chat?.title || chatTitleFromPrompt(chat?.items?.[0]?.prompt || '');
 }
+
+let sourceItem = null;
+const selectedVideos = new Set();
+
+function seriesId(item) { return item.seriesId || item.id; }
+
+function versionLabel(chat, item) {
+  const groups = [...new Set(chat.items.map(seriesId))];
+  const versions = chat.items.filter(row => seriesId(row) === seriesId(item));
+  return 'Ролик ' + (groups.indexOf(seriesId(item)) + 1) + ' · версия ' + (versions.indexOf(item) + 1);
+}
+
+function selectSource(item) {
+  sourceItem = item;
+  $('source-selection').hidden = !item;
+  $('source-label').textContent = item ? 'Новая версия · ' + versionLabel(currentChat(), item) : '';
+}
+
+$('clear-source').onclick = () => selectSource(null);
+
+$('chat-menu-rename').onclick = () => {
+  const chat = chats.find(row => row.id === chatMenuId);
+  closeChatMenu();
+  if (!chat) return;
+  const title = window.prompt('Название проекта', displayChatTitle(chat))?.trim();
+  if (!title) return;
+  chat.title = title.slice(0, 100);
+  saveChats();
+  renderChats();
+  renderThread();
+};
 
 let confirmAction = null;
 const VIDEO_DELETE_COPY = {
   title: 'Удалить видео?',
-  body: 'Оно исчезнет из библиотеки и чата.',
+  body: 'Файл исчезнет из библиотеки. Запрос и история проекта сохранятся.',
 };
 function openConfirm({title, body, kind, id}) {
   confirmAction = {kind, id};
@@ -237,6 +268,7 @@ function bindLongPress(el, fn) {
   el.addEventListener('contextmenu', event => event.preventDefault());
 }
 function showChat(id) {
+  if (chatId !== id) selectSource(null);
   chatId = id;
   try {
     if (id) sessionStorage.setItem('video-studio-active-chat', id);
@@ -343,6 +375,10 @@ function download(video) {
 function renderGallery() {
   const gallery = $('gallery');
   gallery.replaceChildren();
+  $('select-all-videos').hidden = !videos.size;
+  $('select-all-videos').textContent = selectedVideos.size === videos.size ? 'Снять выбор' : 'Выбрать все';
+  $('delete-selected-videos').hidden = !selectedVideos.size;
+  $('delete-selected-videos').textContent = 'Удалить выбранные (' + selectedVideos.size + ')';
   if (!videos.size) gallery.append(node('p','empty','Готовых видео пока нет.'));
   for (const video of videos.values()) {
     const card = node('article');
@@ -359,14 +395,39 @@ function renderGallery() {
     });
     remove.setAttribute('aria-label', 'Удалить видео «' + video.prompt + '»');
     actions.append(download(video), remove);
-    card.append(poster(video), title, actions);
+    const select = node('input');
+    select.type = 'checkbox';
+    select.checked = selectedVideos.has(video.id);
+    select.setAttribute('aria-label', 'Выбрать видео «' + video.prompt + '»');
+    select.onchange = () => {
+      if (select.checked) selectedVideos.add(video.id);
+      else selectedVideos.delete(video.id);
+      $('select-all-videos').textContent = selectedVideos.size === videos.size ? 'Снять выбор' : 'Выбрать все';
+      $('delete-selected-videos').hidden = !selectedVideos.size;
+      $('delete-selected-videos').textContent = 'Удалить выбранные (' + selectedVideos.size + ')';
+    };
+    card.append(select, poster(video), title, actions);
     gallery.append(card);
   }
 }
 async function refreshVideos() {
   videos = new Map((await listVideos()).map(video => [video.id, video]));
+  for (const id of selectedVideos) if (!videos.has(id)) selectedVideos.delete(id);
   renderGallery();
 }
+
+$('select-all-videos').onclick = () => {
+  if (selectedVideos.size === videos.size) selectedVideos.clear();
+  else for (const id of videos.keys()) selectedVideos.add(id);
+  renderGallery();
+};
+
+$('delete-selected-videos').onclick = () => openConfirm({
+  title: 'Удалить выбранные видео (' + selectedVideos.size + ')?',
+  body: VIDEO_DELETE_COPY.body,
+  kind: 'videos',
+  id: [...selectedVideos],
+});
 
 $('confirm-delete').onclose = async () => {
   const action = confirmAction;
@@ -380,19 +441,24 @@ $('confirm-delete').onclose = async () => {
     deleteAllChats();
     return;
   }
-  const id = action.id;
-  if (action.kind !== 'video' || !id) return;
-  try {
-    await deleteVideo(id);
-    for (const chat of chats) chat.items = chat.items.filter(item => item.id !== id);
-    chats = chats.filter(chat => chat.items.length);
-    if (!currentChat()) chatId = null;
-    saveChats();
-    await refreshVideos();
-    renderChats();
-    renderThread();
-    announce('Видео удалено.');
-  } catch (error) { announce(error.message); }
+  const ids = action.kind === 'videos' ? action.id : action.kind === 'video' ? [action.id] : [];
+  const failures = [];
+  for (const id of ids) {
+    try {
+      await deleteVideo(id);
+      for (const chat of chats) {
+        const item = chat.items.find(row => row.id === id);
+        if (item) item.deleted = true;
+      }
+      activeJobs.delete(id);
+      videos.delete(id);
+      selectedVideos.delete(id);
+      saveChats();
+    } catch (error) { failures.push(error.message); }
+  }
+  renderGallery();
+  renderThread();
+  if (failures.length) announce('Не удалось удалить файлов: ' + failures.length + '. ' + failures[0]);
 };
 
 function stepsFor(status, fallbackMode) {
@@ -490,6 +556,19 @@ function renderThread() {
   const chat = currentChat();
   $('welcome').hidden = Boolean(chat?.items.length);
   thread.replaceChildren();
+  if (chat) {
+    const overview = node('nav', 'project-overview');
+    overview.setAttribute('aria-label', 'Ролики и версии проекта');
+    overview.append(node('h1', '', displayChatTitle(chat)));
+    const links = node('div', 'video-actions');
+    for (const item of chat.items) {
+      const link = node('a', '', versionLabel(chat, item));
+      link.href = '#result-' + encodeURIComponent(item.id);
+      links.append(link);
+    }
+    overview.append(links);
+    thread.append(overview);
+  }
   for (const item of chat?.items || []) {
     const user = node('article','message user');
     user.append(node('p','',item.prompt));
@@ -500,12 +579,18 @@ function renderThread() {
       user.append(photo);
     }
     const answer = node('article','message assistant');
+    answer.id = 'result-' + item.id;
+    answer.append(node('p', 'version-label', versionLabel(chat, item)));
     const video = videos.get(item.id);
     const status = activeJobs.get(item.id);
-    if (video) {
+    if (item.deleted) {
+      answer.append(node('p', '', 'Видеофайл удалён.'));
+    } else if (video) {
       const actions = node('div','video-actions');
-      actions.append(download(video), button('Переделать', () => remake(item)), button('Удлинить', () => remake(item, 5)));
-      if ((item.seconds || 0) >= 60) actions.lastElementChild.disabled = true;
+      actions.append(download(video), button('Новая версия', () => {
+        selectSource(item);
+        $('prompt').focus();
+      }));
       answer.append(node('p','','Видео готово'), poster(video), actions);
       const still = node('details');
       still.append(node('summary','','Первый кадр'), poster(video, true));
@@ -542,6 +627,7 @@ async function retryItem(item, target = chatId) {
   announce('Отправляю ещё раз…');
   const previous = item.id;
   const result = await generate(item.prompt, item.seconds, item.image, {mode: item.mode || 'video'});
+  item.seriesId ||= previous;
   item.id = result.id;
   saveChats();
   if (previous) activeJobs.delete(previous);
@@ -612,23 +698,18 @@ async function track(id) {
     renderThread();
   }
 }
-async function send(prompt, seconds, image, target = chatId, mode = selectedMode) {
+async function send(prompt, seconds, image, target = chatId, mode = selectedMode, source = null) {
   const result = await generate(prompt, seconds, image, {mode});
   let chat = chats.find(row => row.id === target);
   if (!chat) {
     chat = {id:result.id,title:chatTitleFromPrompt(prompt),items:[]};
     chats.unshift(chat);
   }
-  chat.items.push({id:result.id,prompt,seconds,image,mode});
+  chat.items.push({id:result.id,prompt,seconds,image,mode, ...(source && {seriesId:seriesId(source), previousId:source.id})});
   saveChats();
   if (chatId === target) showChat(chat.id);
   else renderChats();
   track(result.id);
-}
-function remake(item, extra = 0) {
-  const seconds = Math.min(60, item.seconds + extra);
-  announce(extra ? 'Запрошена длительность ' + seconds + ' с.' : '');
-  send(item.prompt, seconds, item.image, chatId, item.mode || 'video').catch(error => announce(error.message));
 }
 $('composer').onsubmit = async event => {
   event.preventDefault();
@@ -639,7 +720,9 @@ $('composer').onsubmit = async event => {
   $('send').disabled = true;
   announce();
   try {
-    await send(prompt, selectedSeconds, attachment?.url || null);
+    const source = sourceItem;
+    await send(prompt, selectedSeconds, attachment?.url || null, chatId, selectedMode, source);
+    if (sourceItem === source) selectSource(null);
     if ($('prompt').value.trim() === prompt) $('prompt').value = '';
     setAttachment(null);
   } catch (error) { announce(error.message); }
@@ -1015,11 +1098,12 @@ async function initialize() {
   await refreshSession();
   if (new URLSearchParams(location.search).get('credits') === 'success') announce('Кредиты зачислены. Если их ещё не видно, обнови страницу через минуту.');
   if (new URLSearchParams(location.search).get('credits') === 'cancel') announce('Оплата отменена.');
-  await refreshVideos();
+  try { await refreshVideos(); } catch (error) { announce(error.message); }
+  renderGallery();
   renderChats();
   renderThread();
   for (const item of chats.flatMap(chat => chat.items)) {
-    if (!videos.has(item.id)) track(item.id);
+    if (!item.deleted && !videos.has(item.id)) track(item.id);
   }
 }
 initialize().catch(error => announce(error.message));

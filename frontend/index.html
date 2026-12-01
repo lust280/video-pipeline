@@ -33,15 +33,19 @@
           <span class="side-brand">Video Studio</span>
           <button class="icon-button mobile-close" id="close-menu" type="button" aria-label="Закрыть меню"><svg><use href="#i-close"/></svg></button>
         </div>
-        <button id="new-chat" class="new-chat" type="button"><svg><use href="#i-plus"/></svg> Новый чат</button>
+        <button id="new-chat" class="new-chat" type="button"><svg><use href="#i-plus"/></svg> Новый проект</button>
       </div>
       <div class="side-scroll">
         <section>
-          <h2>Чаты</h2>
+          <h2>Проекты</h2>
           <ul id="chats"></ul>
         </section>
         <section>
           <h2>Мои видео</h2>
+          <div class="video-actions gallery-controls">
+            <button type="button" id="select-all-videos" hidden>Выбрать все</button>
+            <button type="button" id="delete-selected-videos" hidden></button>
+          </div>
           <div class="gallery" id="gallery"></div>
         </section>
       </div>
@@ -77,6 +81,11 @@
       </main>
       <div class="composer-wrap">
         <form class="composer" id="composer">
+          <div class="source-selection" id="source-selection" hidden>
+            <span id="source-label"></span>
+            <button class="chip" type="button" id="clear-source">Убрать</button>
+            <small>Будет создан новый ролик по описанию.</small>
+          </div>
           <div id="attachment" class="attachment" hidden>
             <img id="attachment-thumb" alt=""><span id="attachment-name"></span>
             <button class="icon-button" id="remove-attachment" type="button" aria-label="Убрать фото"><svg><use href="#i-close"/></svg></button>
@@ -152,6 +161,7 @@
     <div id="viewer-content"></div>
   </dialog>
   <div id="chat-menu" class="chat-menu" hidden role="menu">
+    <button type="button" role="menuitem" id="chat-menu-rename">Переименовать проект</button>
     <button type="button" role="menuitem" id="chat-menu-delete">Удалить чат</button>
   </div>
 </body>

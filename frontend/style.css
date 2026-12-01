@@ -304,3 +304,11 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .account-settings p { margin: 0; font-size: .9rem; }
 .credit-packs { display: grid; gap: 8px; }
 .credit-packs button { min-height: 44px; }
+.project-overview { min-width: 0; overflow-wrap: anywhere; }
+.project-overview h1 { margin: 0 0 12px; font-size: 1.25rem; }
+.version-label { font-weight: 600; }
+.assistant[id] { scroll-margin-block: 72px 180px; }
+.gallery-controls { margin-bottom: 8px; }
+.gallery input[type="checkbox"] { width: 20px; height: 20px; margin: 4px; accent-color: var(--ink); }
+.source-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px; }
+.source-selection small { flex-basis: 100%; }
