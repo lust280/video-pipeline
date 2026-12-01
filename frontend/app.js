@@ -271,11 +271,11 @@ function fillGeneration(wrap, status) {
   eta.textContent = formatEta(status?.eta_s);
   const parts = Number(status?.parts) || 0;
   const urls = Array.isArray(status?.partUrls) ? status.partUrls : [];
+  const n = Math.max(urls.length, Number(status?.part) || 0);
   let partLine = wrap.querySelector('.gen-part-line');
-  if (parts > 1 || urls.length) {
+  if (n > 0 && (parts > 1 || urls.length)) {
     if (!partLine) partLine = wrap.appendChild(node('p', 'gen-part-line'));
-    const n = Math.max(urls.length, Number(status?.part) || 0);
-    partLine.textContent = n ? ('Часть ' + n + ' из ' + (parts || n)) : ('Часть 0 из ' + parts);
+    partLine.textContent = 'Часть ' + n + ' из ' + (parts || n);
   } else if (partLine) {
     partLine.remove();
   }
