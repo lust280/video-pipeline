@@ -119,6 +119,7 @@ def scene_prompts(plan: dict[str, Any], seed: int) -> list[dict[str, Any]]:
             "seed": int(seed),
             "prompt": f"{shared} Этап: {stage}.",
             "referenceIndex": None if index == 0 else index - 1,
+            "referenceAssetId": (plan.get("scene") or {}).get("assetId") if index == 0 else None,
             "width": 1280,
             "height": 720,
         })

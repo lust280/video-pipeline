@@ -1,4 +1,4 @@
-import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus} from './api.js';
+import {generate, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, listAssets, saveAsset} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -667,6 +667,13 @@ async function insertPlan(idea, templateId) {
     if (selectedMode === 'transform') body.mode = 'transform';
   }
   if (filmMode === 'director') body.pipeline = 'director';
+  if (selectedAsset) {
+    body.scene = {
+      assetId: selectedAsset.id,
+      character: selectedAsset.kind === 'character' ? selectedAsset.name : '',
+      room: selectedAsset.kind === 'character' ? '' : selectedAsset.name,
+    };
+  }
   let targetId = chatId;
   let chat = chats.find(row => row.id === targetId);
   if (!chat) {
@@ -780,6 +787,8 @@ function renderPlanMessage(item) {
 }
 let autonomy = read(AUTONOMY_KEY, 'plan') === 'now' ? 'now' : 'plan';
 let filmMode = read('video-studio-film', 'clip') === 'director' ? 'director' : 'clip';
+let selectedAsset = null;
+let assets = [];
 function setFilmMode(next) {
   filmMode = next === 'director' ? 'director' : 'clip';
   write('video-studio-film', filmMode);
@@ -1470,6 +1479,7 @@ async function initialize() {
   setDurationChip();
   setMode(selectedMode);
   await refreshSession();
+  if (session.user) refreshAssets().catch(() => {});
   if (!session.user) {
     renderThread();
     return;
@@ -1524,6 +1534,45 @@ $('burger-director').onclick = () => setFilmMode(filmMode === 'director' ? 'clip
 mountPlanTemplates($('plan-templates'));
 mountPlanTemplates($('plus-templates'));
 mountPlanTemplates($('burger-templates'));
+async function refreshAssets() {
+  const list = $('asset-list');
+  if (!list || !session.user) return;
+  try { assets = await listAssets(); }
+  catch { assets = []; }
+  list.replaceChildren();
+  for (const asset of assets) {
+    const chip = button(asset.name, () => {
+      selectedAsset = selectedAsset?.id === asset.id ? null : asset;
+      refreshAssetSelection();
+    });
+    chip.dataset.id = String(asset.id);
+    list.append(chip);
+  }
+  if (!assets.length) list.append(node('p', '', 'Материалов пока нет'));
+  refreshAssetSelection();
+}
+function refreshAssetSelection() {
+  for (const chip of document.querySelectorAll('#asset-list button')) {
+    chip.setAttribute('aria-pressed', String(selectedAsset && chip.dataset.id === String(selectedAsset.id)));
+  }
+}
+$('asset-add').onclick = () => $('asset-file').click();
+$('asset-file').onchange = async () => {
+  const file = $('asset-file').files && $('asset-file').files[0];
+  $('asset-file').value = '';
+  if (!file) return;
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Не удалось прочитать файл.'));
+    reader.readAsDataURL(file);
+  });
+  try {
+    const kind = file.name.toLowerCase().includes('logo') ? 'logo' : 'photo';
+    await saveAsset({name: file.name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Фото', kind, dataUrl});
+    await refreshAssets();
+  } catch (error) { announce(error.message); }
+};
 initialize().catch(error => announce(error.message));
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});

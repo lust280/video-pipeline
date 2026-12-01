@@ -23,6 +23,7 @@ from costs import (
     gpu_seconds_from_status,
     summarize_days,
 )
+from assets import parse_asset
 from planner import TEMPLATES, create_plan
 
 import httpx
@@ -77,6 +78,16 @@ CREATE TABLE IF NOT EXISTS videos (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS videos_user_id_created_at_idx ON videos (user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS assets (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    data BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS assets_user_id_created_at_idx ON assets (user_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS credit_ledger (
     id BIGSERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -342,10 +353,62 @@ async def api_plan(request: Request) -> dict[str, Any]:
     mode = body.get("mode") if body.get("mode") in {"video", "transform"} else None
     seconds = body.get("seconds")
     pipeline = "director" if body.get("pipeline") == "director" else None
+    scene = body.get("scene") if isinstance(body.get("scene"), dict) else None
     plan = await create_plan(
-        idea=idea, template_id=template_id, seconds=seconds, mode=mode, pipeline=pipeline,
+        idea=idea, template_id=template_id, seconds=seconds, mode=mode, pipeline=pipeline, scene=scene,
     )
     return {"plan": plan}
+
+
+@app.get("/api/assets")
+def api_assets(request: Request) -> dict[str, Any]:
+    uid = require_user(request)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT id, kind, name, content_type, created_at
+                   FROM assets WHERE user_id = %s ORDER BY created_at DESC""",
+                (uid,),
+            )
+            rows = cur.fetchall()
+    return {"assets": [
+        {"id": row[0], "kind": row[1], "name": row[2], "contentType": row[3], "createdAt": row[4].isoformat()}
+        for row in rows
+    ]}
+
+
+@app.post("/api/assets")
+async def api_asset_create(request: Request) -> dict[str, Any]:
+    uid = require_user(request)
+    body = await request.json()
+    try:
+        kind, name, content_type, data = parse_asset(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO assets (user_id, kind, name, content_type, data)
+                   VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+                (uid, kind, name, content_type, data),
+            )
+            asset_id = cur.fetchone()[0]
+    return {"id": asset_id, "kind": kind, "name": name, "contentType": content_type}
+
+
+@app.get("/api/assets/{asset_id}")
+def api_asset_file(request: Request, asset_id: int) -> Response:
+    uid = require_user(request)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT content_type, data FROM assets WHERE id = %s AND user_id = %s",
+                (asset_id, uid),
+            )
+            row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Материал не найден.")
+    return Response(content=bytes(row[1]), media_type=row[0])
 
 
 def _director_deploy_message() -> str:

@@ -278,6 +278,7 @@ async def create_plan(
     seconds: int | None = None,
     mode: str | None = None,
     pipeline: str | None = None,
+    scene: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if template_id:
         plan = template_plan(template_id, idea)
@@ -292,6 +293,12 @@ async def create_plan(
     else:
         fallback = template_plan_for_idea(idea, seconds=seconds, mode=mode)
         plan = await llm_plan(idea, fallback) or fallback
+    if isinstance(scene, dict) and scene.get("assetId"):
+        plan["scene"] = {
+            "assetId": scene.get("assetId"),
+            "room": str(scene.get("room") or "")[:80],
+            "character": str(scene.get("character") or "")[:80],
+        }
     if pipeline == "director":
         from director import apply_director
         plan = apply_director(plan)

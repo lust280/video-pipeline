@@ -120,6 +120,17 @@ export async function listPayments() {
   return Array.isArray(data?.payments) ? data.payments : [];
 }
 
+export async function listAssets() {
+  const data = await request('/assets', {retries: 0});
+  return Array.isArray(data?.assets) ? data.assets : [];
+}
+
+export async function saveAsset(body) {
+  const data = await request('/assets', {method: 'POST', body: JSON.stringify(body), retries: 0});
+  if (!data?.id) throw new Error('Не удалось сохранить материал.');
+  return data;
+}
+
 export async function directorStatus() {
   const data = await request('/director', {retries: 0});
   return data || {available: false, deploy: 'Режим режиссёра выключен.'};
