@@ -723,6 +723,12 @@ async function runPlan(item) {
       for (let index = 0; index < count; index++) {
         const result = await requestDirectorStill({plan, seed, index, previousUrl});
         previousUrl = result?.pod?.url || null;
+        if (previousUrl) {
+          item.stills = item.stills || [];
+          item.stills[index] = previousUrl;
+          saveChats();
+          renderThread();
+        }
       }
       item.done = true;
       return;
@@ -795,6 +801,13 @@ function renderPlanMessage(item) {
     for (const stage of plan.stages || []) answer.append(node('p', '', '· ' + stage));
     if (plan.frames?.before) answer.append(node('p', '', 'Было: ' + plan.frames.before));
     if (plan.frames?.after) answer.append(node('p', '', 'Стало: ' + plan.frames.after));
+    for (const url of item.stills || []) {
+      if (!url) continue;
+      const still = node('img');
+      still.src = url;
+      still.alt = 'Кадр фильма';
+      answer.append(still);
+    }
     if (assets.length) {
       answer.append(node('p', '', 'Референс'));
       const refs = node('div', 'video-actions');

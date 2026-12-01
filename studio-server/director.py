@@ -121,6 +121,16 @@ def scene_lock(plan: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def still_url(payload: Any) -> str | None:
+    """POST /stills returns an id. The image URL arrives on GET /stills/<id>."""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("state") in {"error", "failed", "cancelled", "canceled"}:
+        return None
+    url = payload.get("url")
+    return url if isinstance(url, str) and url.strip() else None
+
+
 def allowed_still_reference(url: str | None, pod_base: str) -> str | None:
     """Only a still URL we got back from this pod. Client-supplied hosts are dropped."""
     if not url or not pod_base:

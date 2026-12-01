@@ -4,6 +4,7 @@ import main
 from director import (
     CLIP_USD,
     allowed_still_reference,
+    still_url,
     apply_director,
     postprocess_available,
     assembly_timeline,
@@ -92,3 +93,6 @@ def test_director_still_stays_off_without_flag(monkeypatch):
     assert denied.status_code == 503
     assert allowed_still_reference("http://evil.test/still.png", "https://pod.example") is None
     assert allowed_still_reference("https://pod.example/media/a.png", "https://pod.example") == "https://pod.example/media/a.png"
+    assert still_url({"id": "job"}) is None
+    assert still_url({"state": "done", "url": "https://pod.example/a.png"}) == "https://pod.example/a.png"
+    assert still_url({"state": "error", "url": "https://pod.example/a.png"}) is None

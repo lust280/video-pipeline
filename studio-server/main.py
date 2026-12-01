@@ -6,6 +6,7 @@ so Google OAuth can use https://video.klarraumapp.com/auth/google/callback.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
@@ -444,7 +445,7 @@ def api_director_status(request: Request) -> dict[str, Any]:
 
 @app.post("/api/director/stills")
 async def api_director_still(request: Request) -> Any:
-    require_user(request)
+    uid = require_user(request)
     from director import director_enabled, scene_prompts
     if not director_enabled():
         raise HTTPException(status_code=503, detail=_director_deploy_message())
@@ -502,7 +503,27 @@ async def api_director_still(request: Request) -> Any:
         if cost:
             _refund(uid, cost, "director_still_refund")
         raise HTTPException(status_code=502, detail="На поде нет рабочего /stills. Смотри studio-server/pod/stills_endpoint.py.")
-    return {"shot": shot, "pod": res.json()}
+    from director import still_url
+    created = res.json() if res.content else {}
+    job_id = created.get("id") if isinstance(created, dict) else None
+    url = still_url(created)
+    if job_id and not url:
+        for _ in range(8):
+            await asyncio.sleep(0.5)
+            status_res = await pod_request("GET", "/stills/" + str(job_id))
+            if status_res.status_code >= 400:
+                break
+            payload = status_res.json() if status_res.content else {}
+            if isinstance(payload, dict) and payload.get("state") in {"error", "failed", "cancelled", "canceled"}:
+                break
+            url = still_url(payload)
+            if url:
+                break
+    if not url:
+        if cost:
+            _refund(uid, cost, "director_still_refund")
+        raise HTTPException(status_code=502, detail="Под не вернул адрес кадра.")
+    return {"shot": shot, "pod": {"id": job_id, "url": url, "state": "done"}}
 
 
 @app.get("/auth/google")
