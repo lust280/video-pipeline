@@ -35,9 +35,13 @@ def test_packs():
     assert CREDIT_PACKS["start"]["credits"] == 20
     assert CREDIT_PACKS["creator"]["credits"] == 100
     assert CREDIT_PACKS["studio"]["credits"] == 250
-    assert CREDIT_PACKS["start"]["amount"] == 599
-    assert CREDIT_PACKS["creator"]["amount"] == 2499
-    assert CREDIT_PACKS["studio"]["amount"] == 5999
+    assert CREDIT_PACKS["start"]["amount"] == 799
+    assert CREDIT_PACKS["creator"]["amount"] == 3499
+    assert CREDIT_PACKS["studio"]["amount"] == 7999
+    units = {key: pack["amount"] / 100 / pack["credits"] for key, pack in CREDIT_PACKS.items()}
+    assert units["studio"] == 79.99 / 250
+    assert round(units["studio"], 2) == 0.32
+    assert units["studio"] <= units["creator"] <= units["start"]
     assert CREDIT_PACKS["start"]["env"] == "STRIPE_PRICE_START"
     assert CREDIT_PACKS["creator"]["env"] == "STRIPE_PRICE_CREATOR"
     assert CREDIT_PACKS["studio"]["env"] == "STRIPE_PRICE_STUDIO"
@@ -74,8 +78,8 @@ def test_gpu_cost_and_timing():
 
 def test_estimate_revenue():
     packs = CREDIT_PACKS
-    start_unit = 5.99 / 20
-    studio_unit = 59.99 / 250
+    start_unit = 7.99 / 20
+    studio_unit = 79.99 / 250
     assert estimate_revenue([], 2, unlimited=True, packs=packs) == 0
     assert estimate_revenue([(-2, "generate")], 0, packs=packs) == 0
     assert estimate_revenue([(2, "welcome")], 2, packs=packs) == 0
