@@ -229,25 +229,50 @@ async function pushWorkspace() {
   if (result?.conflict) {
     const typing = $('prompt').value;
     const key = draftId();
-    chats = result.chats;
+    const localChats = chats;
+    chats = mergeLiveChats(result.chats, localChats);
     drafts = result.drafts || {};
     if (typing) drafts[key] = typing;
     workspaceUpdatedAt = result.updatedAt;
     write(userKey(CHAT_KEY), chats);
     renderChats();
     renderThread();
+    if (chats !== result.chats) scheduleWorkspaceSave();
     return;
   }
   workspaceUpdatedAt = result?.updatedAt || workspaceUpdatedAt;
 }
 function guestChats() {
-  if (read(userKey('workspace-synced'), false)) return [];
   const rows = [];
-  for (const key of ['video-studio-chats', 'video-studio-demo-chats-v1', userKey(CHAT_KEY)]) {
-    const saved = read(key, []);
-    if (Array.isArray(saved)) rows.push(...saved);
+  if (!read('video-studio-guest-imported', false)) {
+    for (const key of ['video-studio-chats', 'video-studio-demo-chats-v1']) {
+      const saved = read(key, []);
+      if (Array.isArray(saved)) rows.push(...saved);
+    }
   }
+  const saved = read(userKey(CHAT_KEY), []);
+  if (Array.isArray(saved)) rows.push(...saved);
   return rows;
+}
+function mergeLiveChats(serverChats, localChats) {
+  const live = new Set();
+  for (const [id, status] of activeJobs) {
+    if (status && !status.error && !status.canceled) live.add(id);
+  }
+  if (!live.size) return serverChats;
+  const chats = (serverChats || []).map(chat => ({...chat, items: [...(chat.items || [])]}));
+  const known = new Set(chats.flatMap(chat => (chat.items || []).map(item => item.id)));
+  let added = false;
+  for (const chat of localChats || []) {
+    const liveItems = (chat.items || []).filter(item => live.has(item.id) && !known.has(item.id));
+    if (!liveItems.length) continue;
+    const existing = chats.find(row => row.id === chat.id);
+    if (existing) existing.items.push(...liveItems);
+    else chats.unshift({id: chat.id, title: chat.title, items: liveItems});
+    for (const item of liveItems) known.add(item.id);
+    added = true;
+  }
+  return added ? chats : serverChats;
 }
 function localDrafts() {
   const saved = {};
@@ -270,9 +295,17 @@ async function loadWorkspace() {
   const synced = read(userKey('workspace-synced'), false);
   const mine = synced ? [] : guestChats();
   const deviceDrafts = synced ? {} : localDrafts();
-  if (remote && (mine.length || Object.keys(deviceDrafts).length)) {
-    try { remote = await migrateWorkspace({chats: mine, drafts: deviceDrafts}); }
-    catch { /* Keep the copy the server already returned. */ }
+  let imported = synced || !(mine.length || Object.keys(deviceDrafts).length);
+  if (remote && !imported) {
+    try {
+      remote = await migrateWorkspace({chats: mine, drafts: deviceDrafts});
+      imported = true;
+    } catch {
+      chats = mine.length ? mine : read(userKey(CHAT_KEY), []);
+      drafts = deviceDrafts;
+      workspaceReady = false;
+      return;
+    }
   }
   if (!remote) {
     chats = read(userKey(CHAT_KEY), []);
@@ -284,7 +317,10 @@ async function loadWorkspace() {
   drafts = remote.drafts;
   workspaceUpdatedAt = remote.updatedAt || null;
   write(userKey(CHAT_KEY), chats);
-  write(userKey('workspace-synced'), true);
+  if (imported) {
+    write(userKey('workspace-synced'), true);
+    write('video-studio-guest-imported', true);
+  }
   workspaceReady = true;
 }
 function adoptServerVideos(all) {
