@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Себестоимость — Video Studio</title>
+  <style>
+    :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 16%, transparent); }
+    body { font: 15px/1.45 system-ui, sans-serif; margin: 0; padding: 24px; }
+    main { max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 8px; }
+    a { color: inherit; }
+    .muted { opacity: .72; }
+    .note { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; margin: 16px 0; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 16px 0; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+    .card b { display: block; font-size: 1.15rem; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-size: .82rem; text-transform: uppercase; letter-spacing: .02em; opacity: .7; }
+    .neg { color: #b42318; }
+    .pos { color: #17663a; }
+    h2 { font-size: 1.1rem; margin: 28px 0 10px; }
+  </style>
+</head>
+<body>
+  <main>
+    <p><a href="/">← Video Studio</a></p>
+    <h1>Себестоимость и маржа</h1>
+    <p class="muted" id="meta">Загрузка…</p>
+    <div class="note" id="idle-note" hidden></div>
+    <div class="cards" id="totals"></div>
+    <h2>По дням (Europe/Berlin)</h2>
+    <div id="days"></div>
+    <h2>По роликам</h2>
+    <div id="videos"></div>
+  </main>
+  <script>
+    const money = (n) => (n == null || Number.isNaN(n) ? '—' : Number(n).toLocaleString('en-US', {style:'currency', currency:'USD', minimumFractionDigits: 2, maximumFractionDigits: 4}));
+    const num = (n, d=2) => (n == null || Number.isNaN(n) ? '—' : Number(n).toLocaleString('ru-RU', {maximumFractionDigits: d}));
+    const cls = (n) => n > 0 ? 'pos' : n < 0 ? 'neg' : '';
+    const when = (iso) => {
+      if (!iso) return '—';
+      const dt = new Date(iso);
+      return dt.toLocaleString('ru-RU', {timeZone: 'Europe/Berlin'});
+    };
+    function table(headers, rows) {
+      const thead = '<tr>' + headers.map(h => '<th>' + h + '</th>').join('') + '</tr>';
+      const body = rows.length ? rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') : '<tr><td colspan="' + headers.length + '">Пока нет данных.</td></tr>';
+      return '<table><thead>' + thead + '</thead><tbody>' + body + '</tbody></table>';
+    }
+    function card(label, value) {
+      return '<div class="card"><span class="muted">' + label + '</span><b>' + value + '</b></div>';
+    }
+    fetch('/api/owner/costs', {credentials: 'include'}).then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        document.getElementById('meta').textContent = 'Войди через Google, чтобы открыть этот отчёт.';
+        return;
+      }
+      if (res.status === 403) {
+        document.getElementById('meta').textContent = data.message || 'Недостаточно прав.';
+        return;
+      }
+      if (!res.ok) {
+        document.getElementById('meta').textContent = data.message || 'Не удалось загрузить отчёт.';
+        return;
+      }
+      const t = data.totals || {};
+      document.getElementById('meta').textContent = 'Ставка GPU: ' + money(data.gpu_cost_per_hour) + ' / час · часовой пояс Europe/Berlin · обновлено ' + when(data.generated_at);
+      const idle = document.getElementById('idle-note');
+      idle.hidden = !data.idle_note;
+      idle.textContent = data.idle_note || '';
+      document.getElementById('totals').innerHTML = [
+        card('Себестоимость роликов', money(t.compute_cost)),
+        card('Выручка (оценка)', money(t.revenue)),
+        card('Маржа', '<span class="' + cls(t.margin) + '">' + money(t.margin) + '</span>'),
+        card('Средняя себестоимость / 5 с', money(t.avg_cost_per_5s)),
+        card('GPU-секунды роликов', num(t.gpu_seconds, 1)),
+        card('Списано кредитов', num(t.credits_charged, 0)),
+      ].join('');
+      document.getElementById('days').innerHTML = table(
+        ['Дата', 'Роликов', 'Секунд видео', 'GPU, с', 'Кредиты', 'Себест.', 'Выручка', 'Маржа', 'Средн. / 5 с'],
+        (data.days || []).map(d => [
+          d.date, num(d.videos, 0), num(d.video_seconds, 0), num(d.gpu_seconds, 1),
+          num(d.credits_charged, 0), money(d.compute_cost), money(d.revenue),
+          '<span class="' + cls(d.margin) + '">' + money(d.margin) + '</span>',
+          money(d.avg_cost_per_5s),
+        ])
+      );
+      document.getElementById('videos').innerHTML = table(
+        ['Старт', 'Конец', 'ID', 'Режим', 'Статус', 'Видео, с', 'GPU, с', 'Кредиты', 'Себест.', 'Выручка', 'Маржа', 'Средн. / 5 с'],
+        (data.videos || []).map(v => [
+          when(v.started_at), when(v.ended_at), v.id,
+          v.mode || 'video', v.state || '—',
+          num(v.video_seconds, 0), num(v.gpu_seconds, 1), num(v.credits_charged, 0),
+          money(v.compute_cost), money(v.revenue),
+          '<span class="' + cls(v.margin) + '">' + money(v.margin) + '</span>',
+          money(v.avg_cost_per_5s),
+        ])
+      );
+    }).catch(() => {
+      document.getElementById('meta').textContent = 'Не удалось загрузить отчёт.';
+    });
+  </script>
+</body>
+</html>

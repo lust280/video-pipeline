@@ -959,9 +959,11 @@ function renderAccount() {
   const logoutButton = $('logout-button');
   const settingsLogin = $('settings-login');
   if (user) {
-    status.textContent = (user.name || user.email || 'Аккаунт') + ' · ' + creditsLabel(session.credits, session.unlimited) + (session.unlimited ? '. Генерация без списания кредитов.' : '. 1 кредит = 5 секунд видео.');
+    status.textContent = (user.name || user.email || 'Аккаунт') + ' · ' + creditsLabel(session.credits, session.unlimited) + (session.unlimited ? '. Генерация без списания кредитов.' : '. 1 кредит = 5 секунд (10 с = 2, 30 с = 6, минута = 12). Режим «было → стало» по той же цене.');
     settingsLogin.hidden = true;
     logoutButton.hidden = false;
+    const ownerLink = $('owner-costs-link');
+    if (ownerLink) ownerLink.hidden = !Boolean(session.unlimited || (user && user.owner));
     packs.hidden = Boolean(session.unlimited);
     packs.replaceChildren();
     if (!session.unlimited) for (const pack of session.packs || []) {
@@ -983,6 +985,8 @@ function renderAccount() {
     logoutButton.hidden = true;
     packs.hidden = true;
     packs.replaceChildren();
+    const ownerLink = $('owner-costs-link');
+    if (ownerLink) ownerLink.hidden = true;
   }
 }
 async function refreshSession() {

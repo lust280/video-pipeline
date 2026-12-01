@@ -22,9 +22,10 @@ uvicorn main:app --host 127.0.0.1 --port 10000
 - `SESSION_SECRET`
 - `PUBLIC_BASE_URL` — `https://video.klarraumapp.com`
 - `POD_API_BASE` — публичный URL API пода
-- `WELCOME_CREDITS` — кредиты новому пользователю (по умолчанию 3)
+- `WELCOME_CREDITS` — кредиты новому пользователю (по умолчанию 2)
 - `FREE_EMAILS` — список email через запятую; этим аккаунтам генерация без списания кредитов (безлимит)
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` — только тестовый режим
-- `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_STUDIO`, `STRIPE_PRICE_PRO` — id цен пакетов
+- `STRIPE_PRICE_START`, `STRIPE_PRICE_CREATOR`, `STRIPE_PRICE_STUDIO` — id цен пакетов Start / Creator / Studio
+- `GPU_COST_PER_HOUR` — ставка GPU в долларах за час для учёта себестоимости (по умолчанию 0.89)
 
-Стоимость генерации: 1 кредит за каждые начатые 5 секунд.
+Стоимость генерации: 1 кредит за каждые начатые 5 секунд (10 с = 2, 30 с = 6, минута = 12). Режим «было → стало» стоит столько же, сколько обычный ролик той же длины. Страница учёта себестоимости для FREE_EMAILS: `/owner`.

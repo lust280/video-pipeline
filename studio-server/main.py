@@ -10,9 +10,19 @@ import json
 import math
 import os
 import secrets
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
+
+from costs import (
+    TERMINAL_STATES,
+    avg_cost_per_5s,
+    compute_gpu_cost,
+    estimate_revenue,
+    gpu_seconds_from_status,
+    summarize_days,
+)
 
 import httpx
 import psycopg
@@ -26,7 +36,9 @@ GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "")
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
-WELCOME_CREDITS = int(os.environ.get("WELCOME_CREDITS", "3"))
+WELCOME_CREDITS = int(os.environ.get("WELCOME_CREDITS", "2"))
+GPU_COST_PER_HOUR = float(os.environ.get("GPU_COST_PER_HOUR", "0.89"))
+OWNER_DIR = Path(__file__).resolve().parent
 COOKIE_NAME = "vs_session"
 COOKIE_MAX_AGE = 60 * 60 * 24 * 30
 FRONTEND_DIR = Path(os.environ.get("FRONTEND_DIR") or (Path(__file__).resolve().parent.parent / "frontend")).resolve()
@@ -34,9 +46,9 @@ FRONTEND_DIR = Path(os.environ.get("FRONTEND_DIR") or (Path(__file__).resolve().
 STRIPE_SECRET_KEY = os.environ.get("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
 CREDIT_PACKS = {
-    "starter": {"credits": 10, "amount": 499, "currency": "usd", "name": "10 кредитов", "env": "STRIPE_PRICE_STARTER"},
-    "studio": {"credits": 50, "amount": 1999, "currency": "usd", "name": "50 кредитов", "env": "STRIPE_PRICE_STUDIO"},
-    "pro": {"credits": 100, "amount": 3499, "currency": "usd", "name": "100 кредитов", "env": "STRIPE_PRICE_PRO"},
+    "start": {"credits": 20, "amount": 599, "currency": "usd", "name": "Start · 20 кредитов", "env": "STRIPE_PRICE_START"},
+    "creator": {"credits": 100, "amount": 2499, "currency": "usd", "name": "Creator · 100 кредитов", "env": "STRIPE_PRICE_CREATOR"},
+    "studio": {"credits": 250, "amount": 5999, "currency": "usd", "name": "Studio · 250 кредитов", "env": "STRIPE_PRICE_STUDIO"},
 }
 
 SCHEMA = """
@@ -75,8 +87,18 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
 );
 """
 
+VIDEO_COST_MIGRATIONS = """
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS gpu_seconds DOUBLE PRECISION;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS credits_charged INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS compute_cost NUMERIC(12, 6);
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS revenue NUMERIC(12, 6);
+"""
+
 
 def credit_cost(seconds: int) -> int:
+    # Same formula for video and transform: 1 credit per started 5 seconds.
     return max(1, math.ceil(max(5, int(seconds or 5)) / 5))
 
 
@@ -115,6 +137,7 @@ def ensure_schema() -> None:
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(SCHEMA)
+            cur.execute(VIDEO_COST_MIGRATIONS)
 
 
 def set_session(response: Response, user_id: int) -> None:
@@ -149,6 +172,14 @@ def require_user(request: Request) -> int:
     return uid
 
 
+def require_owner(request: Request) -> dict[str, Any]:
+    uid = require_user(request)
+    user = fetch_user(uid)
+    if not user or not is_free_email(user.get("email")):
+        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+    return user
+
+
 def fetch_user(uid: int) -> dict[str, Any] | None:
     with connect() as conn:
         with conn.cursor() as cur:
@@ -170,6 +201,7 @@ def public_user(row: dict[str, Any]) -> dict[str, Any]:
         "picture": row["picture"],
         "credits": row["credits"],
         "unlimited": is_free_email(row.get("email")),
+        "owner": is_free_email(row.get("email")),
         "packs": [
             {
                 "id": key,
@@ -353,12 +385,18 @@ async def api_generate(request: Request) -> Any:
                 raise HTTPException(status_code=401, detail="Войди через Google, чтобы продолжить.")
             credits, email = row
             unlimited = is_free_email(email)
+            cur.execute(
+                "SELECT delta, reason FROM credit_ledger WHERE user_id = %s ORDER BY id",
+                (uid,),
+            )
+            ledger = [(int(item[0]), item[1]) for item in cur.fetchall()]
             if not unlimited:
                 if credits < cost:
                     raise HTTPException(
                         status_code=402,
                         detail=f"Не хватает кредитов: нужно {cost}, сейчас {credits}.",
                     )
+                revenue = estimate_revenue(ledger, cost, unlimited=False, packs=CREDIT_PACKS)
                 cur.execute(
                     "UPDATE users SET credits = credits - %s WHERE id = %s",
                     (cost, uid),
@@ -369,6 +407,8 @@ async def api_generate(request: Request) -> Any:
                 )
             else:
                 cost = 0
+                revenue = 0.0
+            charged, expected_revenue = cost, revenue
     payload = {
         "prompt": body.get("prompt"),
         "seconds": seconds,
@@ -404,10 +444,17 @@ async def api_generate(request: Request) -> Any:
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """INSERT INTO videos (id, user_id, prompt, seconds, mode, state, message)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id, prompt = EXCLUDED.prompt""",
-                (job_id, uid, body.get("prompt"), seconds, body.get("mode") or "video", "queued", "Принято"),
+                """INSERT INTO videos (
+                       id, user_id, prompt, seconds, mode, state, message,
+                       started_at, credits_charged, revenue
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), %s, %s)
+                   ON CONFLICT (id) DO UPDATE SET
+                       user_id = EXCLUDED.user_id,
+                       prompt = EXCLUDED.prompt,
+                       started_at = COALESCE(videos.started_at, EXCLUDED.started_at),
+                       credits_charged = EXCLUDED.credits_charged,
+                       revenue = EXCLUDED.revenue""",
+                (job_id, uid, body.get("prompt"), seconds, body.get("mode") or "video", "queued", "Принято", charged, expected_revenue),
             )
     user = fetch_user(uid)
     return {"id": job_id, "credits": user["credits"], "unlimited": is_free_email(user.get("email"))}
@@ -682,11 +729,30 @@ def _update_video_from_status(job_id: str, status: dict[str, Any]) -> None:
     message = (status or {}).get("message")
     if not state:
         return
+    terminal = state in TERMINAL_STATES
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "UPDATE videos SET state = %s, message = %s, updated_at = NOW() WHERE id = %s",
-                (state, message, job_id),
+                "SELECT started_at, ended_at FROM videos WHERE id = %s",
+                (job_id,),
+            )
+            row = cur.fetchone()
+            started_at = row[0] if row else None
+            ended_at = row[1] if row else None
+            if terminal and ended_at is None:
+                ended_at = datetime.now(timezone.utc)
+            gpu_seconds = gpu_seconds_from_status(status, started_at, ended_at)
+            compute_cost = compute_gpu_cost(gpu_seconds, GPU_COST_PER_HOUR) if gpu_seconds is not None else None
+            cur.execute(
+                """UPDATE videos
+                   SET state = %s,
+                       message = %s,
+                       updated_at = NOW(),
+                       ended_at = CASE WHEN %s THEN COALESCE(ended_at, %s) ELSE ended_at END,
+                       gpu_seconds = COALESCE(%s, gpu_seconds),
+                       compute_cost = COALESCE(%s, compute_cost)
+                   WHERE id = %s""",
+                (state, message, terminal, ended_at, gpu_seconds, compute_cost, job_id),
             )
 
 
@@ -730,6 +796,88 @@ def _safe_file(path: str) -> Path | None:
     return None
 
 
+@app.get("/api/owner/costs")
+def api_owner_costs(request: Request) -> dict[str, Any]:
+    require_owner(request)
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT v.id, v.user_id, u.email, v.seconds, v.mode, v.state,
+                          v.started_at, v.ended_at, v.created_at, v.gpu_seconds,
+                          v.credits_charged, v.compute_cost, v.revenue
+                   FROM videos v
+                   JOIN users u ON u.id = v.user_id
+                   ORDER BY COALESCE(v.started_at, v.created_at) DESC"""
+            )
+            rows = cur.fetchall()
+    videos = []
+    for row in rows:
+        compute_cost = float(row[11] or 0)
+        revenue = float(row[12] or 0)
+        video_seconds = int(row[3] or 0)
+        item = {
+            "id": row[0],
+            "user_id": row[1],
+            "email": row[2],
+            "video_seconds": video_seconds,
+            "mode": row[4],
+            "state": row[5],
+            "started_at": row[6].isoformat() if row[6] else None,
+            "ended_at": row[7].isoformat() if row[7] else None,
+            "created_at": row[8].isoformat() if row[8] else None,
+            "gpu_seconds": float(row[9]) if row[9] is not None else None,
+            "credits_charged": int(row[10] or 0),
+            "compute_cost": round(compute_cost, 6),
+            "revenue": round(revenue, 6),
+            "margin": round(revenue - compute_cost, 6),
+            "avg_cost_per_5s": avg_cost_per_5s(compute_cost, video_seconds),
+        }
+        videos.append(item)
+    day_rows = []
+    for video in videos:
+        started = datetime.fromisoformat(video["started_at"]) if video["started_at"] else None
+        created = datetime.fromisoformat(video["created_at"]) if video["created_at"] else None
+        day_rows.append({**video, "started_at": started, "created_at": created})
+    days = summarize_days(day_rows)
+    totals = {
+        "videos": len(videos),
+        "video_seconds": sum(v["video_seconds"] for v in videos),
+        "gpu_seconds": round(sum(v["gpu_seconds"] or 0 for v in videos), 3),
+        "credits_charged": sum(v["credits_charged"] for v in videos),
+        "compute_cost": round(sum(v["compute_cost"] for v in videos), 6),
+        "revenue": round(sum(v["revenue"] for v in videos), 6),
+    }
+    totals["margin"] = round(totals["revenue"] - totals["compute_cost"], 6)
+    totals["avg_cost_per_5s"] = avg_cost_per_5s(totals["compute_cost"], totals["video_seconds"])
+    return {
+        "gpu_cost_per_hour": GPU_COST_PER_HOUR,
+        "currency": "usd",
+        "timezone": "Europe/Berlin",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "idle_note": (
+            "Простой пода — отдельная стоимость, она не входит в себестоимость роликов. "
+            "Чтобы показать суточную аренду пода и сравнить её с GPU-секундами роликов, "
+            "нужен RUNPOD_API_KEY (GraphQL: pod runtime / uptime). Сейчас ключа в сервисе нет, "
+            "а публичный API пода этих данных не отдаёт."
+        ),
+        "pod_uptime_cost": None,
+        "videos": videos,
+        "days": days,
+        "totals": totals,
+    }
+
+
+@app.get("/owner")
+def owner_page(request: Request) -> FileResponse:
+    uid = current_user_id(request)
+    if not uid:
+        return RedirectResponse("/auth/google", status_code=302)
+    user = fetch_user(uid)
+    if not user or not is_free_email(user.get("email")):
+        raise HTTPException(status_code=403, detail="Недостаточно прав.")
+    return FileResponse(OWNER_DIR / "owner.html")
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(FRONTEND_DIR / "index.html")
@@ -737,7 +885,7 @@ def index() -> FileResponse:
 
 @app.get("/{path:path}")
 def static_or_spa(path: str) -> FileResponse:
-    if path.startswith("api/") or path.startswith("auth/"):
+    if path.startswith("api/") or path.startswith("auth/") or path == "owner" or path.startswith("owner/"):
         raise HTTPException(status_code=404, detail="Not found")
     file = _safe_file(path)
     if file:

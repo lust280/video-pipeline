@@ -1,10 +1,19 @@
+from datetime import datetime, timezone, timedelta
 from main import credit_cost, rewrite_media, CREDIT_PACKS, parse_free_emails, is_free_email, public_user
+from costs import (
+    avg_cost_per_5s,
+    compute_gpu_cost,
+    estimate_revenue,
+    gpu_seconds_from_status,
+    summarize_days,
+)
 
 def test_credit_cost():
     assert credit_cost(5) == 1
     assert credit_cost(6) == 2
     assert credit_cost(10) == 2
     assert credit_cost(11) == 3
+    assert credit_cost(30) == 6
     assert credit_cost(60) == 12
     assert credit_cost(0) == 1
 
@@ -22,7 +31,16 @@ def test_rewrite_media():
     assert out["imageUrl"] == "/api/media/abc/image"
 
 def test_packs():
-    assert set(CREDIT_PACKS) == {"starter", "studio", "pro"}
+    assert set(CREDIT_PACKS) == {"start", "creator", "studio"}
+    assert CREDIT_PACKS["start"]["credits"] == 20
+    assert CREDIT_PACKS["creator"]["credits"] == 100
+    assert CREDIT_PACKS["studio"]["credits"] == 250
+    assert CREDIT_PACKS["start"]["amount"] == 599
+    assert CREDIT_PACKS["creator"]["amount"] == 2499
+    assert CREDIT_PACKS["studio"]["amount"] == 5999
+    assert CREDIT_PACKS["start"]["env"] == "STRIPE_PRICE_START"
+    assert CREDIT_PACKS["creator"]["env"] == "STRIPE_PRICE_CREATOR"
+    assert CREDIT_PACKS["studio"]["env"] == "STRIPE_PRICE_STUDIO"
 
 def test_free_emails():
     emails = parse_free_emails(" culiuc.andrei1@gmail.com, Other@Example.com , ")
@@ -37,3 +55,51 @@ def test_free_emails():
     pub = public_user({"id": 1, "email": "culiuc.andrei1@gmail.com", "name": "A", "picture": None, "credits": 0})
     # public_user reads LIVE env; only assert the helper used by generate/me
     assert is_free_email(pub["email"], emails)
+
+def test_gpu_cost_and_timing():
+    assert compute_gpu_cost(3600, 0.89) == 0.89
+    assert compute_gpu_cost(1800, 0.89) == 0.445
+    assert compute_gpu_cost(0, 0.89) == 0
+    assert compute_gpu_cost(None, 0.89) == 0
+    assert gpu_seconds_from_status({"elapsed_s": 123.4}) == 123.4
+    assert gpu_seconds_from_status({"gpu_seconds": 40}) == 40
+    assert gpu_seconds_from_status({"timing": {"total": 55.2}}) == 55.2
+    start = datetime(2026, 12, 1, 13, 0, tzinfo=timezone.utc)
+    end = start + timedelta(seconds=90)
+    assert gpu_seconds_from_status({}, start, end) == 90
+    assert gpu_seconds_from_status({}) is None
+    assert avg_cost_per_5s(0.30, 5) == 0.30
+    assert avg_cost_per_5s(0.60, 10) == 0.30
+    assert avg_cost_per_5s(0.30, 0) is None
+
+def test_estimate_revenue():
+    packs = CREDIT_PACKS
+    start_unit = 5.99 / 20
+    studio_unit = 59.99 / 250
+    assert estimate_revenue([], 2, unlimited=True, packs=packs) == 0
+    assert estimate_revenue([(-2, "generate")], 0, packs=packs) == 0
+    assert estimate_revenue([(2, "welcome")], 2, packs=packs) == 0
+    assert estimate_revenue([(20, "stripe:start")], 2, packs=packs) == round(2 * start_unit, 6)
+    # FIFO: welcome credits are consumed first, so they do not count as revenue
+    mixed = [(2, "welcome"), (250, "stripe:studio")]
+    assert estimate_revenue(mixed, 3, packs=packs) == round(studio_unit, 6)
+    # refund restores previously consumed paid credits
+    ledger = [(20, "stripe:start"), (-2, "generate"), (2, "generate_refund")]
+    assert estimate_revenue(ledger, 2, packs=packs) == round(2 * start_unit, 6)
+
+def test_summarize_days():
+    start = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)  # 13:00 Europe/Berlin
+    rows = [
+        {"started_at": start, "created_at": start, "video_seconds": 5, "gpu_seconds": 100, "credits_charged": 1, "compute_cost": 0.02, "revenue": 0.25},
+        {"started_at": start, "created_at": start, "video_seconds": 10, "gpu_seconds": 200, "credits_charged": 2, "compute_cost": 0.04, "revenue": 0.50},
+    ]
+    days = summarize_days(rows)
+    assert len(days) == 1
+    assert days[0]["date"] == "2026-12-01"
+    assert days[0]["videos"] == 2
+    assert days[0]["video_seconds"] == 15
+    assert days[0]["gpu_seconds"] == 300
+    assert days[0]["compute_cost"] == 0.06
+    assert days[0]["revenue"] == 0.75
+    assert days[0]["margin"] == 0.69
+    assert days[0]["avg_cost_per_5s"] == 0.02
