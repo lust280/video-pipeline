@@ -153,9 +153,10 @@ class SharedJobManager(JobManager):
                 source = folder / "source.mp4"
                 self.videos.client.download_file(self.videos.bucket,
                                                  self.videos.key(manifest["source_id"]), str(source))
-                job.duration_s = restore(source, output, settings, job.id, manifest["width"],
-                                         manifest["fps"], progress, publish,
-                                         storage=SharedSeedVRChunks(self.videos))
+                with seedvr_endpoint(settings, publish) as endpoint:
+                    job.duration_s = restore(source, output, settings, job.id, manifest["width"],
+                                             manifest["fps"], progress, publish,
+                                             storage=SharedSeedVRChunks(self.videos), endpoint=endpoint)
             elif job.backend == "preview":
                 render_preview(manifest, output, settings, progress, publish)
             else:

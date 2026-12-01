@@ -259,6 +259,8 @@ def api_create_fixed_camera_job(req: FixedCameraRequest):
 def api_upscale_job(job_id: str, req: UpscaleRequest):
     if not seedvr_enabled(get_settings()):
         raise HTTPException(503, "SeedVR2 requires a provisioned ComfyUI worker.")
+    if req.width > fixed_seedvr_max_width():
+        raise HTTPException(400, "The configured SeedVR2 worker currently supports Full HD.")
     return jobs.create_upscale(job_id, req.width, req.fps).public()
 
 
