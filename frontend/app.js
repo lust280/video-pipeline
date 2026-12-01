@@ -323,6 +323,27 @@ $('new-chat').onclick = () => {
   setAttachment(null);
   $('prompt').focus();
 };
+const mascotGreeting = $('mascot-greeting');
+let mascotGreetingTimer;
+mascotGreeting.onclick = () => {
+  $('mascot-greeting-text').textContent = 'Привет!';
+  const mascot = mascotGreeting.querySelector('.mascot');
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    for (const animation of mascot.getAnimations()) {
+      if (animation.id === 'mascot-hop') animation.cancel();
+    }
+    mascot.animate([
+      {transform: 'translateY(0) scale(1)'},
+      {transform: 'translateY(1px) scale(1.13, .86)', offset: .19},
+      {transform: 'translateY(-21px) rotate(-8deg) scale(.93, 1.10)', offset: .47},
+      {transform: 'translateY(0) rotate(4deg) scale(1.12, .91)', offset: .77},
+      {transform: 'translateY(0) scale(1)'},
+    ], {id: 'mascot-hop', duration: 720, easing: 'ease-in-out'});
+  }
+  clearTimeout(mascotGreetingTimer);
+  mascotGreetingTimer = setTimeout(() => { $('mascot-greeting-text').textContent = ''; }, 1800);
+};
+
 $('examples').onclick = event => {
   if (event.target.tagName !== 'BUTTON') return;
   $('prompt').value = event.target.textContent;

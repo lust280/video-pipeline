@@ -72,7 +72,10 @@
           <a class="account-login" href="/auth/google">Войти через Google</a>
         </section>
         <section hidden class="welcome" id="welcome" aria-labelledby="welcome-title">
-          <img class="mascot" src="assets/mascot.svg" width="96" height="96" alt="">
+          <button type="button" class="mascot-stage" id="mascot-greeting" aria-label="Поздороваться с маскотом">
+            <img class="mascot" src="assets/mascot.svg" width="96" height="96" alt="">
+          </button>
+          <span class="mascot-greeting-text" id="mascot-greeting-text" role="status"></span>
           <h1 id="welcome-title">Что снимем сегодня?</h1>
           <div class="examples" id="examples">
             <button type="button">Ремонт кирпичной пекарни</button>

@@ -314,3 +314,23 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .source-selection small { flex-basis: 100%; }
 .shell.guest { grid-template-columns: minmax(0, 1fr); }
 .shell.guest #sidebar, .shell.guest #scrim { display: none; }
+
+.mascot-stage {
+  position: relative; display: grid; place-items: center;
+  width: 112px; height: 108px; padding: 0; border-radius: 24px;
+  isolation: isolate;
+}
+.mascot-stage::before {
+  content: ""; position: absolute; z-index: -1;
+  bottom: 6px; width: 57px; height: 11px; border-radius: 50%;
+  background: #5932a4; opacity: .29; filter: blur(5px);
+}
+.welcome .mascot-stage .mascot { margin: 0; transform-origin: center 85%; }
+.mascot-greeting-text { position: absolute; margin-top: -19px; color: var(--ink); font-size: .82rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .mascot-stage .mascot { animation: mascot-breathe 3.8s ease-in-out infinite; }
+  @keyframes mascot-breathe {
+    0%, 100% { transform: translateY(0) scale(1.02, .98); }
+    50% { transform: translateY(-4px) scale(.98, 1.03); }
+  }
+}
