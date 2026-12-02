@@ -30,6 +30,7 @@ from costs import (
     summarize_days,
 )
 from assets import parse_asset
+import fal_backend
 import media_store
 from media_store import archiver
 from gpu_wake import GpuError, enabled as gpu_autosleep_enabled, gpu, media_key, presign_get, rebase_pod_url
@@ -385,9 +386,20 @@ async def pod_base() -> str:
 
 
 async def pod_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
-    base = await pod_base()
+    is_fal, local_path = fal_backend.route(path)
+    base = fal_backend.local_base() if is_fal else await pod_base()
     async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-        return await client.request(method, base + path, **kwargs)
+        return await client.request(method, base + local_path, **kwargs)
+
+
+async def fal_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
+    """The fal overflow backend: the pod's own t2v API, patched for fal, on 127.0.0.1."""
+    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        return await client.request(method, fal_backend.local_base() + path, **kwargs)
+
+
+def fal_ready() -> bool:
+    return fal_backend.enabled() and fal_backend.healthy() and fal_backend.running()
 
 
 log = logging.getLogger("studio")
@@ -405,6 +417,11 @@ async def lifespan(_app: FastAPI):
             asyncio.get_event_loop().create_task(_move_disk_to_storage())
         # A restart must not lose track of a generation that is still running on the pod.
         asyncio.get_event_loop().create_task(_track_running_jobs())
+    if fal_backend.enabled():
+        try:
+            await asyncio.to_thread(fal_backend.start_server)
+        except Exception as exc:
+            log.warning("fal overflow did not start: %s", exc.__class__.__name__)
     import mcp_http
     mcp_http.open_transport()
     async with mcp_http.studio.session_manager.run():
@@ -443,7 +460,8 @@ async def health() -> dict[str, Any]:
     if media_store.remote_enabled():
         remote = await _remote_usage_brief()
         store["storageUsage"] = remote if remote is not None else {"error": "unreachable"}
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": store, "gpuAutosleep": gpu_autosleep_enabled(), "build": _build_id()}
+    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": store, "gpuAutosleep": gpu_autosleep_enabled(),
+            "falFallback": {k: v for k, v in fal_backend.health_info().items() if k != "key"}, "build": _build_id()}
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
@@ -453,6 +471,9 @@ _POD_TO_VOLUME = {"video.mp4": "final.mp4", "download.mp4": "final.mp4", "image.
 
 async def _pod_media_url(pod_path: str) -> str | None:
     """Full URL for a pod path like /media/<id>/video.mp4: the pod, or the network volume via S3 while it sleeps."""
+    is_fal, local_path = fal_backend.route(pod_path)
+    if is_fal:
+        return fal_backend.local_base() + local_path
     try:
         return await pod_base() + pod_path
     except PodAsleep:
@@ -623,11 +644,16 @@ async def _track_once() -> int:
                     await _enhance_poll(uid, job_id, video, missing_ok=True)
                 continue
             res = await pod_request("GET", "/status/" + job_id)
+            if res.status_code == 404 and fal_backend.is_fal_job(job_id):
+                await asyncio.to_thread(_fal_job_lost, job_id)  # this server restarted mid-render
+                continue
             if res.status_code != 200:
                 continue
             data = res.json()
             if not isinstance(data, dict):
                 continue
+            if fal_backend.is_fal_job(job_id) and data.get("state") == "error":
+                await asyncio.to_thread(_refund_fal_job, job_id)
             await _store_ready_video(uid, job_id, data)
         except (PodAsleep, httpx.HTTPError, ValueError, HTTPException):
             continue
@@ -747,6 +773,8 @@ async def api_gpu_wake(request: Request) -> Any:
     try:
         st = await gpu.wake()
     except GpuError:
+        if fal_ready():
+            return {"enabled": True, "state": "ready", "backend": "fal"}
         return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
     st.pop("base", None)
     if st.get("state") != "ready":
@@ -1401,6 +1429,7 @@ async def api_generate(request: Request) -> Any:
 async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     seconds = generation_seconds(body.get("seconds"), body.get("prompt"), locked=bool(body.get("secondsLocked")))
     cost = credit_cost(seconds)
+    backend = "gpu"
     if gpu_autosleep_enabled():
         # Do not start a paid GPU for an account that cannot generate. Charge nothing
         # until the pod can take the job; the debit below still owns the row lock.
@@ -1410,13 +1439,19 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
         try:
             st = await gpu.wake()
         except GpuError:
-            return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
+            # No free RunPod GPU. With FAL_KEY set the video renders on fal.ai instead.
+            if not fal_ready():
+                return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
+            backend = "fal"
+            st = {"state": "ready"}
         if st.get("state") != "ready":
             return JSONResponse(status_code=202, content={
                 "state": "waking",
                 "etaSeconds": st.get("etaSeconds"),
                 "message": _wake_message(st.get("etaSeconds") or 0),
             })
+    if backend == "gpu" and fal_ready() and fal_backend.when_gpu_busy() and await asyncio.to_thread(_gpu_busy):
+        backend = "fal"  # the pod is rendering another video; do not make this one wait for it
     with connect(transactional=True) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT credits, email FROM users WHERE id = %s FOR UPDATE", (uid,))
@@ -1469,7 +1504,16 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     if body.get("after"):
         payload["after"] = body.get("after")
     try:
-        res = await pod_request("POST", "/generate", json=payload)
+        if backend == "fal":
+            res = await fal_request("POST", "/generate", json=payload)
+        else:
+            try:
+                res = await pod_request("POST", "/generate", json=payload)
+            except httpx.HTTPError:
+                if not fal_ready():
+                    raise
+                backend = "fal"  # the pod did not answer: render on fal instead
+                res = await fal_request("POST", "/generate", json=payload)
     except httpx.HTTPError:
         if cost:
             _refund(uid, cost, "generate_refund")
@@ -1489,6 +1533,8 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
         if cost:
             _refund(uid, cost, "generate_refund")
         raise HTTPException(status_code=502, detail="Сервер не вернул идентификатор.")
+    if backend == "fal":
+        job_id = fal_backend.studio_id(job_id)
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1505,7 +1551,61 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
                 (job_id, uid, body.get("prompt"), seconds, mode, "queued", "Принято", charged, expected_revenue),
             )
     user = fetch_user(uid)
-    return {"id": job_id, "seconds": seconds, "credits": user["credits"], "unlimited": is_free_email(user.get("email"))}
+    return {"id": job_id, "seconds": seconds, "credits": user["credits"], "unlimited": is_free_email(user.get("email")),
+            "backend": backend}
+
+
+def _gpu_busy() -> bool:
+    """True while the pod is rendering another studio job (seen in the last 15 minutes)."""
+    try:
+        with connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT COUNT(*) FROM videos
+                       WHERE id NOT LIKE 'fal-%%'
+                         AND state NOT IN ('done', 'error', 'failed', 'cancelled', 'canceled')
+                         AND COALESCE(updated_at, started_at, created_at) > NOW() - INTERVAL '15 minutes'"""
+                )
+                row = cur.fetchone()
+        return bool(row and int(row[0] or 0) > 0)
+    except Exception:
+        return False
+
+
+FAL_LOST_MESSAGE = "Генерация прервалась: сервер перезапустился. Кредиты вернули, запусти ещё раз."
+
+
+def _refund_fal_job(job_id: str) -> int:
+    """Give back the credits of a fal job that failed or was lost. Runs once per job."""
+    if not fal_backend.is_fal_job(job_id):
+        return 0
+    with connect(transactional=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """UPDATE videos v SET credits_charged = 0, revenue = 0
+                   FROM (SELECT id, user_id, credits_charged AS old FROM videos
+                         WHERE id = %s AND credits_charged > 0 FOR UPDATE) o
+                   WHERE v.id = o.id RETURNING o.user_id, o.old""",
+                (job_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return 0
+            uid, amount = int(row[0]), int(row[1])
+            cur.execute("UPDATE users SET credits = credits + %s WHERE id = %s", (amount, uid))
+            cur.execute(
+                "INSERT INTO credit_ledger (user_id, delta, reason) VALUES (%s, %s, %s)",
+                (uid, amount, "generate_refund"),
+            )
+    return amount
+
+
+def _fal_job_lost(job_id: str) -> dict[str, Any]:
+    status = {"state": "error", "message": FAL_LOST_MESSAGE, "progress": 0, "eta_s": 0,
+              "part": 0, "parts": 0, "partUrls": [], "backend": "fal"}
+    _update_video_from_status(job_id, status)
+    _refund_fal_job(job_id)
+    return status
 
 
 _ENHANCE_REQUESTS: dict[tuple[int, str], tuple[float, "asyncio.Future[Any]"]] = {}
@@ -1601,6 +1701,9 @@ async def _enhance_impl(uid: int, source_id: str, body: dict[str, Any]) -> Any:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
     if source.get("state") != "done" or not (source.get("url") or source.get("id")):
         raise HTTPException(status_code=409, detail="Сначала дождись готового ролика.")
+    if fal_backend.is_fal_job(source_id):
+        # The pod cannot read files of a video rendered on fal (they are already 32 fps).
+        raise HTTPException(status_code=409, detail="Этот ролик сделан на запасном сервере, улучшение для него пока недоступно.")
     seconds = max(5, int(source.get("seconds") or 5))
     cost = credit_cost(seconds)
     if gpu_autosleep_enabled():
@@ -1717,12 +1820,23 @@ async def status_for(uid: int, job_id: str) -> Any:
         raise HTTPException(status_code=404, detail="Задача не найдена.")
     if video.get("mode") == "enhance":
         return await _enhance_poll(uid, job_id, video)
+    if fal_backend.is_fal_job(job_id) and video.get("state") in TERMINAL_STATES and video.get("state") != "done":
+        return {"state": video.get("state"), "message": video.get("message") or "", "progress": 0, "eta_s": 0,
+                "part": 0, "parts": 0, "partUrls": [], "backend": "fal"}
     res = await pod_request("GET", "/status/" + job_id)
+    if res.status_code == 404 and fal_backend.is_fal_job(job_id):
+        if video.get("state") == "done" and video.get("url"):
+            return {"state": "done", "message": "Готово", "progress": 1, "eta_s": 0, "part": 0, "parts": 0,
+                    "partUrls": [], "backend": "fal"}
+        return await asyncio.to_thread(_fal_job_lost, job_id)
     if res.status_code == 404:
         raise HTTPException(status_code=404, detail="Задача не найдена.")
     if res.status_code >= 400:
         raise HTTPException(status_code=res.status_code, detail="Не удалось получить статус.")
     data = res.json()
+    if isinstance(data, dict) and fal_backend.is_fal_job(job_id) and data.get("state") == "error":
+        await asyncio.to_thread(_update_video_from_status, job_id, data)
+        await asyncio.to_thread(_refund_fal_job, job_id)
     if isinstance(data, dict) and data.get("state") == "done":
         if not await _store_ready_video(uid, job_id, data):
             data = {**data, "state": "finishing", "message": "Сохраняю готовый видеофайл…"}
@@ -1933,6 +2047,9 @@ async def api_media(request: Request, job_id: str, kind: str) -> Response:
     stored = await _stored_media(request, job_id, kind, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
     if stored:
         return stored
+    if fal_backend.is_fal_job(job_id):
+        source = await _pod_media_url(fallback)
+        return await _proxy_stream(request, source, content_type, disposition, f'{job_id}.{"mp4" if "mp4" in content_type else kind}')
     base = POD_API_BASE
     if gpu_autosleep_enabled():
         try:
@@ -2178,8 +2295,14 @@ def _update_video_from_status(job_id: str, status: dict[str, Any]) -> None:
             ended_at = row[1] if row else None
             if terminal and ended_at is None:
                 ended_at = datetime.now(timezone.utc)
-            gpu_seconds = gpu_seconds_from_status(status, started_at, ended_at)
-            compute_cost = compute_gpu_cost(gpu_seconds, GPU_COST_PER_HOUR) if gpu_seconds is not None else None
+            if (status or {}).get("backend") == "fal":
+                # fal bills per request, not per GPU hour: store what this job spent there.
+                gpu_seconds = None
+                fal_cost = (status or {}).get("falCostUsd")
+                compute_cost = float(fal_cost) if isinstance(fal_cost, (int, float)) and fal_cost > 0 else None
+            else:
+                gpu_seconds = gpu_seconds_from_status(status, started_at, ended_at)
+                compute_cost = compute_gpu_cost(gpu_seconds, GPU_COST_PER_HOUR) if gpu_seconds is not None else None
             cur.execute(
                 """UPDATE videos
                    SET state = %s,
