@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 from typing import Any
@@ -63,12 +64,17 @@ def _image_url(value: str | None) -> str | None:
     return text
 
 
+def _stable_request_id(*parts: object) -> str:
+    raw = "\n".join("" if part is None else str(part) for part in parts)
+    return "mcp" + hashlib.sha256(raw.encode()).hexdigest()[:40]
+
+
 async def _call_generate(uid: int, body: dict[str, Any]) -> dict[str, Any]:
     from main import HTTPException as StudioHTTP
-    from main import _generate_impl, remember_workspace_job
+    from main import _GENERATE_REQUESTS, _cached_job, _generate_impl, remember_workspace_job
 
     try:
-        result = await _generate_impl(uid, body)
+        result = await _cached_job(_GENERATE_REQUESTS, uid, body.get("client_request_id"), lambda: _generate_impl(uid, body))
     except StudioHTTP as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "Не удалось создать видео."
         raise ValueError(detail) from exc
@@ -98,16 +104,15 @@ async def _call_generate(uid: int, body: dict[str, Any]) -> dict[str, Any]:
 
 async def _call_enhance(uid: int, job_id: str, upscale: bool, smooth: bool) -> dict[str, Any]:
     from main import HTTPException as StudioHTTP
-    from main import _enhance_impl, _load_video, remember_workspace_job
+    from main import _ENHANCE_REQUESTS, _cached_job, _enhance_impl, _load_video, remember_workspace_job
 
+    request_id = _stable_request_id("enhance", uid, job_id, upscale, smooth)
     try:
-        import secrets
-
-        result = await _enhance_impl(uid, job_id, {
+        result = await _cached_job(_ENHANCE_REQUESTS, uid, request_id, lambda: _enhance_impl(uid, job_id, {
             "upscale": upscale,
             "interpolate": smooth,
-            "client_request_id": "mcp" + secrets.token_hex(16),
-        })
+            "client_request_id": request_id,
+        }))
     except StudioHTTP as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "Не удалось улучшить видео."
         raise ValueError(detail) from exc
@@ -178,9 +183,7 @@ async def create_video(
     plan_seconds: int | None = None,
     plan_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Start a video on the signed-in account. Charges 1 credit per started 5 seconds, the same as the studio. Returns a job id. Does not charge when the account is out of credits or the GPU is still waking."""
-    import secrets
-
+    """Start a video on the signed-in account. Charges 1 credit per started 5 seconds, the same as the studio. Returns a job id. Repeating the same request returns that job and is not charged again. Does not charge when the account is out of credits or the GPU is still waking."""
     from main import generation_seconds
 
     if isinstance(plan, dict):
@@ -202,9 +205,10 @@ async def create_video(
         "secondsLocked": duration is not None,
         "mode": chosen,
         "image": _image_url(image_url),
-        "client_request_id": "mcp" + secrets.token_hex(16),
     }
-    return await _call_generate(_uid(), body)
+    uid = _uid()
+    body["client_request_id"] = _stable_request_id(uid, body["mode"], body["seconds"], body["prompt"], body.get("image") or "")
+    return await _call_generate(uid, body)
 
 
 @studio.tool(meta=_READ)
@@ -255,7 +259,7 @@ async def list_videos(limit: int = 20) -> dict[str, Any]:
 
 @studio.tool(meta=_OAUTH)
 async def enhance_video(job_id: str, upscale: bool = True, smooth: bool = True) -> dict[str, Any]:
-    """Improve a finished video (1080p sharpness and/or double frame rate). Charges the same as the source video, 1 credit per started 5 seconds, and saves a new video on the account."""
+    """Improve a finished video (1080p sharpness and/or double frame rate). Charges the same as the source video, 1 credit per started 5 seconds, and saves a new video on the account. Repeating the same improvement returns that job and is not charged again."""
     if not upscale and not smooth:
         raise ValueError("Выбери чёткость или плавность.")
     if not (job_id or "").strip():

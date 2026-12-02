@@ -113,6 +113,7 @@ def test_mcp_requires_a_token_and_lists_tools_for_the_account(monkeypatch):
         raise AssertionError("pod must not be called")
 
     monkeypatch.setattr(main, "pod_request", explode)
+    main._GENERATE_REQUESTS.clear()
     mcp_auth.use_memory()
     created = mcp_auth.create_pat(7, "Тест")
     with TestClient(main.app) as client:
@@ -128,11 +129,25 @@ def test_mcp_requires_a_token_and_lists_tools_for_the_account(monkeypatch):
         assert json.loads(text)["credits"] == 4
         video = _rpc(client, created["token"], "tools/call", {"name": "create_video", "arguments": {"prompt": "двор вечером", "seconds": 5, "aspect": "9:16"}})
         payload = json.loads(video["result"]["content"][0]["text"])
+        again = _rpc(client, created["token"], "tools/call", {"name": "create_video", "arguments": {"prompt": "двор вечером", "seconds": 5, "aspect": "9:16"}}, req_id=4)
+        repeated = json.loads(again["result"]["content"][0]["text"])
     assert payload["id"] == "job-1"
+    assert repeated["id"] == "job-1"
+    assert [item[0] for item in calls if isinstance(item[0], int)] == [7]
     assert calls[0][0] == 7
     assert calls[0][1]["mode"] == "video"
     assert "9:16" in calls[0][1]["prompt"]
     assert not any(item == "pod" for item in calls)
+
+
+def test_plain_login_drops_a_leftover_assistant_redirect(monkeypatch):
+    monkeypatch.setattr(main, "GOOGLE_CLIENT_ID", "client")
+    client = TestClient(main.app)
+    client.cookies.set("vs_oauth_next", main.signer().dumps({"next": "/oauth/consent?ticket=abc"}))
+    response = client.get("/auth/google", follow_redirects=False)
+    assert response.status_code in {302, 307}
+    cleared = response.headers.get_list("set-cookie")
+    assert any(item.startswith("vs_oauth_next=") and "Max-Age=0" in item for item in cleared)
 
 
 def test_personal_token_is_not_stored_in_plaintext():

@@ -907,26 +907,67 @@ def _save_workspace(uid: int, chats: list, drafts: dict) -> str | None:
     return row[0].isoformat() if row and row[0] is not None else None
 
 
+def _edit_workspace(uid: int, editor):
+    """Read and write one account's chats under a row lock.
+
+    editor(chats, drafts, stamp) returns (chats, drafts) to save, or None to leave the row.
+    Two assistant jobs, or an assistant job and a phone save, cannot replace each other's copy.
+    """
+    with connect(transactional=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO workspaces (user_id, chats, drafts)
+                   VALUES (%s, '[]'::jsonb, '{}'::jsonb)
+                   ON CONFLICT (user_id) DO NOTHING""",
+                (uid,),
+            )
+            cur.execute(
+                "SELECT chats, drafts, updated_at FROM workspaces WHERE user_id = %s FOR UPDATE",
+                (uid,),
+            )
+            row = cur.fetchone()
+            chats = row[0] if row and isinstance(row[0], list) else []
+            drafts = row[1] if row and isinstance(row[1], dict) else {}
+            stamp = row[2].isoformat() if row and row[2] is not None else None
+            replacement = editor(chats, drafts, stamp)
+            if replacement is None:
+                return chats, drafts, stamp
+            new_chats, new_drafts = replacement
+            cur.execute(
+                """UPDATE workspaces
+                   SET chats = %s, drafts = %s, updated_at = NOW()
+                   WHERE user_id = %s
+                   RETURNING updated_at""",
+                (Json(new_chats), Json(new_drafts), uid),
+            )
+            saved = cur.fetchone()
+    new_stamp = saved[0].isoformat() if saved and saved[0] is not None else stamp
+    return new_chats, new_drafts, new_stamp
+
+
 def remember_workspace_job(uid: int, job_id: str, prompt: str, seconds: int, mode: str) -> None:
     """Show an assistant-started job in the same chat list as a video made in the studio."""
     safe_mode = mode if mode in {"video", "transform", "enhance"} else "video"
-    chats, drafts, _stamp = _load_workspace(uid)
-    for chat in chats:
-        for item in chat.get("items") or []:
-            if isinstance(item, dict) and item.get("id") == job_id:
-                return
-    title = " ".join(str(prompt or "").split()[:5])[:120] or "Новый чат"
-    chats.insert(0, {
-        "id": job_id,
-        "title": title,
-        "items": [{
+
+    def editor(chats, drafts, _stamp):
+        for chat in chats:
+            for item in chat.get("items") or []:
+                if isinstance(item, dict) and item.get("id") == job_id:
+                    return None
+        title = " ".join(str(prompt or "").split()[:5])[:120] or "Новый чат"
+        added = {
             "id": job_id,
-            "prompt": str(prompt or "Видео")[:4000],
-            "seconds": max(1, min(120, int(seconds or 5))),
-            "mode": safe_mode,
-        }],
-    })
-    _save_workspace(uid, _clean_chats(chats), _clean_drafts(drafts))
+            "title": title,
+            "items": [{
+                "id": job_id,
+                "prompt": str(prompt or "Видео")[:4000],
+                "seconds": max(1, min(120, int(seconds or 5))),
+                "mode": safe_mode,
+            }],
+        }
+        return _clean_chats([added, *chats]), _clean_drafts(drafts)
+
+    _edit_workspace(uid, editor)
 
 
 @app.get("/api/workspace")
@@ -944,12 +985,20 @@ async def api_workspace_save(request: Request) -> dict[str, Any]:
         body = {}
     chats = _clean_chats(body.get("chats"))
     drafts = _clean_drafts(body.get("drafts"))
-    current_chats, current_drafts, stamp = _load_workspace(uid)
     client_stamp = body.get("updatedAt")
-    if stamp and client_stamp != stamp:
+    held: dict[str, Any] = {}
+
+    def editor(current_chats, current_drafts, stamp):
+        if stamp and client_stamp != stamp:
+            held["conflict"] = (current_chats, current_drafts, stamp)
+            return None
+        return chats, drafts
+
+    saved_chats, saved_drafts, updated_at = _edit_workspace(uid, editor)
+    if "conflict" in held:
+        current_chats, current_drafts, stamp = held["conflict"]
         return {"conflict": True, "chats": current_chats, "drafts": current_drafts, "updatedAt": stamp}
-    updated_at = _save_workspace(uid, chats, drafts)
-    return {"chats": chats, "drafts": drafts, "updatedAt": updated_at}
+    return {"chats": saved_chats, "drafts": saved_drafts, "updatedAt": updated_at}
 
 
 @app.post("/api/workspace/migrate")
@@ -959,9 +1008,12 @@ async def api_workspace_migrate(request: Request) -> dict[str, Any]:
     body = await request.json()
     if not isinstance(body, dict):
         body = {}
-    current_chats, current_drafts, _stamp = _load_workspace(uid)
-    chats, drafts = merge_workspaces(current_chats, current_drafts, body.get("chats"), body.get("drafts"))
-    updated_at = _save_workspace(uid, chats, drafts)
+    extra_chats, extra_drafts = body.get("chats"), body.get("drafts")
+
+    def editor(current_chats, current_drafts, _stamp):
+        return merge_workspaces(current_chats, current_drafts, extra_chats, extra_drafts)
+
+    chats, drafts, updated_at = _edit_workspace(uid, editor)
     return {"chats": chats, "drafts": drafts, "updatedAt": updated_at}
 
 
@@ -1169,6 +1221,9 @@ def auth_google(request: Request, next: str | None = None) -> RedirectResponse:
             samesite="lax",
             path="/",
         )
+    else:
+        # A normal sign-in must not finish on an assistant consent link left by an earlier attempt.
+        response.delete_cookie("vs_oauth_next", path="/")
     response.set_cookie(
         "vs_oauth_state",
         signer().dumps({"state": state}),
@@ -1291,41 +1346,46 @@ def _client_request_id(body: dict[str, Any]) -> str | None:
     return None
 
 
-@app.post("/api/generate")
-async def api_generate(request: Request) -> Any:
-    uid = require_user(request)
-    body = await request.json()
-    request_id = _client_request_id(body)
+async def _cached_job(cache: dict, uid: int, request_id: str | None, factory) -> Any:
+    """One debit per request id. A retry of the same id waits for that job instead of starting another."""
     if not request_id:
-        return await _generate_impl(uid, body)
+        return await factory()
     now = asyncio.get_running_loop().time()
-    for key, (stamp, _) in list(_GENERATE_REQUESTS.items()):
+    for key, (stamp, _) in list(cache.items()):
         if now - stamp > _GENERATE_TTL_S:
-            _GENERATE_REQUESTS.pop(key, None)
+            cache.pop(key, None)
     key = (uid, request_id)
-    existing = _GENERATE_REQUESTS.get(key)
+    existing = cache.get(key)
     if existing:
         return await asyncio.shield(existing[1])
-    task = asyncio.ensure_future(_generate_impl(uid, body))
-    _GENERATE_REQUESTS[key] = (now, task)
+    task = asyncio.ensure_future(factory())
+    cache[key] = (now, task)
 
     def _drop_unusable(done: asyncio.Future) -> None:
         # A client disconnect cancels this request, not the shielded job. Drop the cache only
         # when that job itself is finished and cannot be reused, so a retry joins it instead
         # of debiting and starting a second one.
-        current = _GENERATE_REQUESTS.get(key)
+        current = cache.get(key)
         if not current or current[1] is not done:
             return
         if done.cancelled() or done.exception() is not None:
-            _GENERATE_REQUESTS.pop(key, None)
+            cache.pop(key, None)
             return
         outcome = done.result()
-        # 202 = GPU still waking: the browser resends the same request id, which must run again.
+        # 202 = GPU still waking: the same request id must run again.
         if isinstance(outcome, JSONResponse) and (outcome.status_code >= 400 or outcome.status_code == 202):
-            _GENERATE_REQUESTS.pop(key, None)
+            cache.pop(key, None)
 
     task.add_done_callback(_drop_unusable)
     return await asyncio.shield(task)
+
+
+@app.post("/api/generate")
+async def api_generate(request: Request) -> Any:
+    uid = require_user(request)
+    body = await request.json()
+    request_id = _client_request_id(body)
+    return await _cached_job(_GENERATE_REQUESTS, uid, request_id, lambda: _generate_impl(uid, body))
 
 
 async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
@@ -1628,32 +1688,7 @@ async def api_enhance(request: Request, job_id: str) -> Any:
     if not isinstance(body, dict):
         body = {}
     request_id = _client_request_id(body)
-    if not request_id:
-        return await _enhance_impl(uid, job_id, body)
-    now = asyncio.get_running_loop().time()
-    for key, (stamp, _) in list(_ENHANCE_REQUESTS.items()):
-        if now - stamp > _GENERATE_TTL_S:
-            _ENHANCE_REQUESTS.pop(key, None)
-    key = (uid, request_id)
-    existing = _ENHANCE_REQUESTS.get(key)
-    if existing:
-        return await asyncio.shield(existing[1])
-    task = asyncio.ensure_future(_enhance_impl(uid, job_id, body))
-    _ENHANCE_REQUESTS[key] = (now, task)
-
-    def _drop_unusable(done: asyncio.Future) -> None:
-        current = _ENHANCE_REQUESTS.get(key)
-        if not current or current[1] is not done:
-            return
-        if done.cancelled() or done.exception() is not None:
-            _ENHANCE_REQUESTS.pop(key, None)
-            return
-        outcome = done.result()
-        if isinstance(outcome, JSONResponse) and (outcome.status_code >= 400 or outcome.status_code == 202):
-            _ENHANCE_REQUESTS.pop(key, None)
-
-    task.add_done_callback(_drop_unusable)
-    return await asyncio.shield(task)
+    return await _cached_job(_ENHANCE_REQUESTS, uid, request_id, lambda: _enhance_impl(uid, job_id, body))
 
 
 def _refund(uid: int, amount: int, reason: str) -> None:
