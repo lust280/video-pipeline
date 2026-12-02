@@ -471,8 +471,14 @@ async def health() -> dict[str, Any]:
     if media_store.remote_enabled():
         remote = await _remote_usage_brief()
         store["storageUsage"] = remote if remote is not None else {"error": "unreachable"}
-    return {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": store, "gpuAutosleep": gpu_autosleep_enabled(),
+    gpu_off = fal_backend.forced()
+    body = {"ok": True, "public_base": PUBLIC_BASE_URL, "mediaStore": store,
+            "gpuAutosleep": False if gpu_off else gpu_autosleep_enabled(),
             "falFallback": {k: v for k, v in fal_backend.health_info().items() if k != "key"}, "build": _build_id()}
+    if gpu_off:
+        body["gpu"] = "disabled"
+        body["videoBackend"] = "fal"
+    return body
 
 
 # ---- finished media on our own persistent disk (MEDIA_DIR) ---------------
@@ -765,6 +771,8 @@ def _wake_message(eta_s: int) -> str:
 @app.get("/api/gpu/status")
 async def api_gpu_status(request: Request) -> dict[str, Any]:
     require_user(request)
+    if fal_backend.forced():
+        return {"enabled": False, "state": "disabled", "gpu": "disabled", "backend": "fal"}
     try:
         st = await gpu.status()
     except (GpuError, httpx.HTTPError, ValueError):
@@ -781,6 +789,8 @@ async def api_gpu_wake(request: Request) -> Any:
     blocked = _generate_block(uid, 5)
     if blocked:
         return blocked
+    if fal_backend.forced():
+        return {"enabled": False, "state": "disabled", "gpu": "disabled", "backend": "fal"}
     try:
         st = await gpu.wake()
     except GpuError:
@@ -1440,8 +1450,12 @@ async def api_generate(request: Request) -> Any:
 async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     seconds = generation_seconds(body.get("seconds"), body.get("prompt"), locked=bool(body.get("secondsLocked")))
     cost = credit_cost(seconds)
-    backend = "gpu"
-    if gpu_autosleep_enabled():
+    backend = "fal" if fal_backend.forced() else "gpu"
+    if backend == "fal":
+        # Owner switch: do not wake, poll, or call the RunPod GPU for a new video.
+        if not fal_ready():
+            return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
+    elif gpu_autosleep_enabled():
         # Do not start a paid GPU for an account that cannot generate. Charge nothing
         # until the pod can take the job; the debit below still owns the row lock.
         blocked = _generate_block(uid, seconds)

@@ -16,7 +16,8 @@ like it talks to the pod. Studio job ids for fal jobs carry the "fal-" prefix.
 
 Config (env):
   FAL_KEY                   required. Never logged; only its last 4 characters are ever shown.
-  VIDEO_BACKEND_FALLBACK    "fal" (default when FAL_KEY is set) or "off"/"none" to disable.
+  VIDEO_BACKEND             "fal" sends every new video to fal and does not touch RunPod. Unset keeps the GPU.
+  VIDEO_BACKEND_FALLBACK    "fal" (default when FAL_KEY is set) or "off"/"none" to disable overflow.
   FAL_WHEN_GPU_BUSY         "1" (default): also use fal while the pod is busy with another video.
   FAL_MAX_CONCURRENCY       parallel fal requests from this process (default 2, new accounts allow 2).
   FAL_VIDEO_RESOLUTION      720p (default), 580p or 480p.
@@ -71,10 +72,17 @@ def key_hint() -> str:
     return ("…" + key[-4:]) if key else ""
 
 
+def forced() -> bool:
+    """VIDEO_BACKEND=fal: every new video goes to fal. Unset or anything else keeps RunPod."""
+    return _env("VIDEO_BACKEND").lower() == "fal"
+
+
 def enabled() -> bool:
-    """fal overflow is on when FAL_KEY is set and VIDEO_BACKEND_FALLBACK is not switched off."""
+    """fal is available when FAL_KEY is set. Overflow can be switched off unless VIDEO_BACKEND=fal."""
     if not _key():
         return False
+    if forced():
+        return True
     mode = _env("VIDEO_BACKEND_FALLBACK", "fal").lower()
     return mode in {"fal", "1", "true", "yes", "on", ""}
 

@@ -132,6 +132,7 @@ def _setup_generate(monkeypatch, *, wake, busy=False, fal=True):
         monkeypatch.setenv("FAL_KEY", "test-key-abcd")
     else:
         monkeypatch.delenv("FAL_KEY", raising=False)
+    monkeypatch.delenv("VIDEO_BACKEND", raising=False)
     monkeypatch.delenv("VIDEO_BACKEND_FALLBACK", raising=False)
     monkeypatch.setattr(fal_backend, "running", lambda: True)
     monkeypatch.setattr(main, "gpu_autosleep_enabled", lambda: True)
@@ -265,6 +266,39 @@ def test_pod_connect_failure_still_uses_fal(monkeypatch):
     out = asyncio.run(main._generate_impl(1, {"prompt": "x", "seconds": 10}))
     assert out["backend"] == "fal"
     assert calls["fal"]
+
+
+def test_video_backend_fal_skips_the_gpu(monkeypatch):
+    woke = {"n": 0}
+
+    async def wake():
+        woke["n"] += 1
+        return {"state": "ready"}
+
+    calls = _setup_generate(monkeypatch, wake=wake)
+    monkeypatch.setenv("VIDEO_BACKEND", "fal")
+
+    async def pod_should_not_run(method, path, **kw):
+        raise AssertionError("RunPod was called")
+
+    monkeypatch.setattr(main, "pod_request", pod_should_not_run)
+    out = asyncio.run(main._generate_impl(1, {"prompt": "x", "seconds": 10}))
+    assert out["backend"] == "fal" and out["id"].startswith("fal-")
+    assert woke["n"] == 0 and calls["pod"] == [] and calls["fal"]
+    health = asyncio.run(main.health())
+    assert health["gpu"] == "disabled" and health["videoBackend"] == "fal" and health["gpuAutosleep"] is False
+    monkeypatch.setattr(main, "require_user", lambda request: 1)
+    assert asyncio.run(main.api_gpu_wake(None))["gpu"] == "disabled"
+    assert woke["n"] == 0
+
+    async def enhance():
+        return await main._enhance_impl(1, "fal-job", {"upscale": True, "interpolate": True})
+
+    monkeypatch.setattr(main, "_load_video", lambda uid, jid: {"id": jid, "state": "done", "url": "/x", "seconds": 10})
+    with pytest.raises(main.HTTPException) as exc:
+        asyncio.run(enhance())
+    assert exc.value.status_code == 409
+    assert woke["n"] == 0
 
 
 def test_waking_gpu_still_waits(monkeypatch):
