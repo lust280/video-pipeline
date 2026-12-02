@@ -7,3 +7,4 @@ python-multipart==0.0.20
 stripe==13.0.1
 imageio-ffmpeg==0.5.1
 boto3==1.44.17
+mcp==2.3.0

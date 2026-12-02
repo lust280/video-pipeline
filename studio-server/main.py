@@ -7,12 +7,15 @@ so Google OAuth can use https://video.klarraumapp.com/auth/google/callback.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import time
 import math
 import os
 import secrets
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -235,6 +238,8 @@ def ensure_schema() -> None:
         with conn.cursor() as cur:
             cur.execute(SCHEMA)
             cur.execute(VIDEO_COST_MIGRATIONS)
+            from mcp_auth import SCHEMA as MCP_SCHEMA
+            cur.execute(MCP_SCHEMA)
 
 
 def set_session(response: Response, user_id: int) -> None:
@@ -381,20 +386,26 @@ async def pod_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
 
 log = logging.getLogger("studio")
 
-app = FastAPI(title="Video Studio API", docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Tests import the app with no database. A real deploy always has DATABASE_URL.
+    if DATABASE_URL:
+        require_config()
+        ensure_schema()
+        if media_store.storage_enabled():
+            asyncio.get_event_loop().create_task(_backfill_archive())
+        if media_store.remote_enabled() and media_store.enabled():
+            asyncio.get_event_loop().create_task(_move_disk_to_storage())
+        # A restart must not lose track of a generation that is still running on the pod.
+        asyncio.get_event_loop().create_task(_track_running_jobs())
+    import mcp_http
+    mcp_http.open_transport()
+    async with mcp_http.studio.session_manager.run():
+        yield
 
 
-@app.on_event("startup")
-def startup() -> None:
-    require_config()
-    ensure_schema()
-    if media_store.storage_enabled():
-        asyncio.get_event_loop().create_task(_backfill_archive())
-    if media_store.remote_enabled() and media_store.enabled():
-        asyncio.get_event_loop().create_task(_move_disk_to_storage())
-    # A restart (every deploy, because the disk blocks zero-downtime deploys) must not lose
-    # track of a generation that is still running on the pod.
-    asyncio.get_event_loop().create_task(_track_running_jobs())
+app = FastAPI(title="Video Studio API", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 _remote_usage_cache: tuple[float, dict | None] = (0.0, None)
@@ -896,6 +907,28 @@ def _save_workspace(uid: int, chats: list, drafts: dict) -> str | None:
     return row[0].isoformat() if row and row[0] is not None else None
 
 
+def remember_workspace_job(uid: int, job_id: str, prompt: str, seconds: int, mode: str) -> None:
+    """Show an assistant-started job in the same chat list as a video made in the studio."""
+    safe_mode = mode if mode in {"video", "transform", "enhance"} else "video"
+    chats, drafts, _stamp = _load_workspace(uid)
+    for chat in chats:
+        for item in chat.get("items") or []:
+            if isinstance(item, dict) and item.get("id") == job_id:
+                return
+    title = " ".join(str(prompt or "").split()[:5])[:120] or "Новый чат"
+    chats.insert(0, {
+        "id": job_id,
+        "title": title,
+        "items": [{
+            "id": job_id,
+            "prompt": str(prompt or "Видео")[:4000],
+            "seconds": max(1, min(120, int(seconds or 5))),
+            "mode": safe_mode,
+        }],
+    })
+    _save_workspace(uid, _clean_chats(chats), _clean_drafts(drafts))
+
+
 @app.get("/api/workspace")
 def api_workspace(request: Request) -> dict[str, Any]:
     uid = require_user(request)
@@ -1099,8 +1132,18 @@ async def api_director_still(request: Request) -> Any:
     return {"shot": shot, "pod": {"id": job_id, "url": url, "state": "done"}}
 
 
+def _safe_oauth_next(next_path: str | None) -> str | None:
+    """Only return to our own OAuth consent page after Google sign-in."""
+    if not next_path or "\\" in next_path or next_path.startswith("//") or "://" in next_path:
+        return None
+    path, _, query = next_path.partition("?")
+    if path != "/oauth/consent" or not query.startswith("ticket=") or "&" in query or len(next_path) > 200:
+        return None
+    return next_path
+
+
 @app.get("/auth/google")
-def auth_google() -> RedirectResponse:
+def auth_google(request: Request, next: str | None = None) -> RedirectResponse:
     if not GOOGLE_CLIENT_ID:
         raise HTTPException(status_code=500, detail="Google OAuth не настроен.")
     state = secrets.token_urlsafe(24)
@@ -1115,6 +1158,17 @@ def auth_google() -> RedirectResponse:
         "prompt": "select_account",
     }
     response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params))
+    safe_next = _safe_oauth_next(next)
+    if safe_next:
+        response.set_cookie(
+            "vs_oauth_next",
+            signer().dumps({"next": safe_next}),
+            max_age=600,
+            httponly=True,
+            secure=PUBLIC_BASE_URL.startswith("https://"),
+            samesite="lax",
+            path="/",
+        )
     response.set_cookie(
         "vs_oauth_state",
         signer().dumps({"state": state}),
@@ -1187,9 +1241,18 @@ async def auth_google_callback(request: Request, code: str | None = None, state:
                 )
                 user_id = cur.fetchone()[0]
 
-    response = RedirectResponse(PUBLIC_BASE_URL + "/", status_code=302)
+    target = PUBLIC_BASE_URL + "/"
+    raw_next = request.cookies.get("vs_oauth_next")
+    try:
+        nxt = signer().loads(raw_next or "", max_age=600).get("next") if raw_next else None
+    except (BadSignature, SignatureExpired):
+        nxt = None
+    if _safe_oauth_next(nxt if isinstance(nxt, str) else None):
+        target = PUBLIC_BASE_URL + nxt
+    response = RedirectResponse(target, status_code=302)
     set_session(response, user_id)
     response.delete_cookie("vs_oauth_state", path="/")
+    response.delete_cookie("vs_oauth_next", path="/")
     return response
 
 
@@ -1603,9 +1666,7 @@ def _refund(uid: int, amount: int, reason: str) -> None:
             )
 
 
-@app.get("/api/status/{job_id}")
-async def api_status(request: Request, job_id: str) -> Any:
-    uid = require_user(request)
+async def status_for(uid: int, job_id: str) -> Any:
     video = _load_video(uid, job_id)
     if not video:
         raise HTTPException(status_code=404, detail="Задача не найдена.")
@@ -1626,6 +1687,11 @@ async def api_status(request: Request, job_id: str) -> Any:
         data = dict(data)
         data["partUrls"] = [f"/api/media/{job_id}/part/{index + 1}" for index, _ in enumerate(data["partUrls"])]
     return data
+
+
+@app.get("/api/status/{job_id}")
+async def api_status(request: Request, job_id: str) -> Any:
+    return await status_for(require_user(request), job_id)
 
 
 @app.post("/api/cancel/{job_id}")
@@ -1760,10 +1826,53 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
     return Response(status_code=204)
 
 
+def media_access_url(job_id: str, kind: str = "download", ttl: int = 6 * 3600) -> str:
+    """Short-lived link an assistant can hand to the user. The signature is not a login token."""
+    exp = int(time.time()) + ttl
+    sig = hmac.new(SESSION_SECRET.encode(), f"{job_id}:{kind}:{exp}".encode(), hashlib.sha256).hexdigest()
+    return f"{PUBLIC_BASE_URL}/api/media/{job_id}/{kind}?exp={exp}&sig={sig}"
+
+
+def media_access_ok(job_id: str, kind: str, exp: str | None, sig: str | None) -> bool:
+    try:
+        exp_i = int(exp or "")
+    except (TypeError, ValueError):
+        return False
+    now = int(time.time())
+    if not sig or not SESSION_SECRET or exp_i < now or exp_i > now + 7 * 24 * 3600:
+        return False
+    expected = hmac.new(SESSION_SECRET.encode(), f"{job_id}:{kind}:{exp_i}".encode(), hashlib.sha256).hexdigest()
+    try:
+        return hmac.compare_digest(expected, sig)
+    except ValueError:
+        return False
+
+
+def _load_video_any(job_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT id, prompt, seconds, mode, state, message, url, download_url, poster, image_url, source_id
+                   FROM videos WHERE id = %s""",
+                (job_id,),
+            )
+            row = cur.fetchone()
+    if not row:
+        return None
+    return {
+        "id": row[0], "prompt": row[1], "seconds": row[2], "mode": row[3], "state": row[4],
+        "message": row[5], "url": row[6], "download_url": row[7], "poster": row[8],
+        "image_url": row[9], "source_id": row[10],
+    }
+
+
 @app.get("/api/media/{job_id}/{kind}")
 async def api_media(request: Request, job_id: str, kind: str) -> Response:
-    uid = require_user(request)
-    video = _load_video(uid, job_id)
+    if media_access_ok(job_id, kind, request.query_params.get("exp"), request.query_params.get("sig")):
+        video = _load_video_any(job_id)
+    else:
+        uid = require_user(request)
+        video = _load_video(uid, job_id)
     if not video:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
     media_id = f"pp-{job_id}" if video.get("mode") == "enhance" else job_id
@@ -2194,6 +2303,11 @@ def _frontend_file(file: Path) -> Response:
     return FileResponse(file)
 
 
+import mcp_http
+
+mcp_http.install(app)
+
+
 @app.get("/")
 def index() -> Response:
     return _frontend_file(FRONTEND_DIR / "index.html")
@@ -2201,7 +2315,11 @@ def index() -> Response:
 
 @app.get("/{path:path}")
 def static_or_spa(path: str) -> Response:
-    if path.startswith("api/") or path.startswith("auth/") or path == "owner" or path.startswith("owner/"):
+    if (
+        path.startswith("api/") or path.startswith("auth/") or path.startswith("oauth/")
+        or path.startswith(".well-known/") or path == "mcp" or path.startswith("mcp/")
+        or path == "owner" or path.startswith("owner/")
+    ):
         raise HTTPException(status_code=404, detail="Not found")
     file = _safe_file(path)
     if file:

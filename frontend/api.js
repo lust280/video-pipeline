@@ -180,6 +180,19 @@ export async function deleteVideo(id) {
   await request('/videos/' + encodeURIComponent(id), {method: 'DELETE'});
 }
 
+export async function listAssistantTokens() {
+  const data = await request('/tokens', {retries: 0});
+  return {mcpUrl: data?.mcpUrl || '', tokens: Array.isArray(data?.tokens) ? data.tokens : []};
+}
+
+export async function createAssistantToken() {
+  return request('/tokens', {method: 'POST', body: JSON.stringify({name: 'Ассистент'}), retries: 0});
+}
+
+export async function revokeAssistantToken(id) {
+  return request('/tokens/' + encodeURIComponent(id), {method: 'DELETE', retries: 0});
+}
+
 export async function listPayments() {
   const data = await request('/payments');
   return Array.isArray(data?.payments) ? data.payments : [];

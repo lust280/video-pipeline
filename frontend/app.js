@@ -1,4 +1,4 @@
-import {generate, newRequestId, enhanceVideo, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset, getWorkspace, saveWorkspace, migrateWorkspace} from './api.js';
+import {generate, newRequestId, enhanceVideo, cancelJob, getStatus, getVideo, listVideos, deleteVideo, getMe, logout, startCheckout, listPayments, createPlan, directorStatus, requestDirectorStill, listAssets, saveAsset, deleteAsset, getWorkspace, saveWorkspace, migrateWorkspace, listAssistantTokens, createAssistantToken, revokeAssistantToken} from './api.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_KEY = 'video-studio-chats';
@@ -2046,6 +2046,59 @@ function renderAccount() {
     if (ownerLink) ownerLink.hidden = true;
   }
   renderPayments();
+  renderAssistant();
+}
+function renderAssistant() {
+  const box = $('assistant-connect');
+  if (!box) return;
+  if (!session.user) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const url = $('mcp-url');
+  if (url && !url.textContent) url.textContent = location.origin + '/mcp';
+  if (!box.dataset.ready) {
+    box.dataset.ready = '1';
+    $('mcp-token').onclick = async () => {
+      $('mcp-token').disabled = true;
+      try {
+        const created = await createAssistantToken();
+        const once = $('mcp-token-once');
+        once.hidden = false;
+        once.textContent = 'Токен показан один раз. Сохрани его: ' + (created.token || '');
+        await loadAssistantTokens();
+      } catch (error) {
+        announce(error.message);
+      } finally {
+        $('mcp-token').disabled = false;
+      }
+    };
+  }
+  loadAssistantTokens().catch(() => {});
+}
+async function loadAssistantTokens() {
+  const list = $('mcp-token-list');
+  if (!list || !session.user) return;
+  const data = await listAssistantTokens();
+  if (data.mcpUrl && $('mcp-url')) $('mcp-url').textContent = data.mcpUrl;
+  list.replaceChildren();
+  for (const token of data.tokens) {
+    const when = token.createdAt ? new Date(token.createdAt) : null;
+    const stamp = when && !Number.isNaN(when.getTime()) ? when.toLocaleDateString('ru-RU') : '';
+    const row = node('p', '', (token.name || 'Токен') + (stamp ? ' · ' + stamp : ''));
+    const button = node('button', 'plain', 'Отозвать');
+    button.type = 'button';
+    button.onclick = async () => {
+      try {
+        await revokeAssistantToken(token.id);
+        await loadAssistantTokens();
+      } catch (error) { announce(error.message); }
+    };
+    row.append(document.createTextNode(' '));
+    row.append(button);
+    list.append(row);
+  }
 }
 function renderPayments() {
   const box = $('payment-history');
