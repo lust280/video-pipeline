@@ -41,6 +41,9 @@ FIXED = {
     "poster": ("poster.jpg", "poster.jpg"),
     "image": ("first_frame.png", "image.png"),
 }
+# «Разбор → Сборка» stills: still-1.jpg … still-6.jpg next to the parts.
+STILL_KIND = r"still-[1-9]"
+MAX_STILLS = 9
 CONTENT_TYPES = {".mp4": "video/mp4", ".jpg": "image/jpeg", ".png": "image/png"}
 
 
@@ -69,6 +72,8 @@ def local_file(job_id: str, kind: str) -> Path | None:
         name = FIXED[kind][0]
     elif re.fullmatch(r"part-[1-9][0-9]?", kind):
         name = kind + ".mp4"
+    elif re.fullmatch(STILL_KIND, kind):
+        name = kind + ".jpg"
     else:
         return None
     path = folder / name
@@ -251,6 +256,8 @@ def remote_name(kind: str) -> str | None:
         return FIXED[kind][0]
     if re.fullmatch(r"part-[1-9][0-9]?", kind):
         return kind + ".mp4"
+    if re.fullmatch(STILL_KIND, kind):
+        return kind + ".jpg"
     return None
 
 
@@ -341,6 +348,8 @@ def r2_key(job_id: str, kind: str) -> str | None:
         return r2_prefix(job_id) + FIXED[kind][0]
     if re.fullmatch(r"part-[1-9][0-9]?", kind):
         return r2_prefix(job_id) + kind + ".mp4"
+    if re.fullmatch(STILL_KIND, kind):
+        return r2_prefix(job_id) + kind + ".jpg"
     return None
 
 
@@ -422,6 +431,7 @@ async def archive_job(
     r2: R2Store | None = None,
     cancelled: Callable[[], bool] | None = None,
     remote_transport: httpx.AsyncBaseTransport | None = None,
+    stills: int = 0,
 ) -> dict | None:
     """Copy a finished job's media from the pod to R2 and/or MEDIA_DIR. Idempotent.
 
@@ -442,14 +452,14 @@ async def archive_job(
         remote_done = await remote_manifest(job_id, remote) if remote else None
         return await _archive(job_id, url_for, parts=parts, transport=transport, r2=r2, cancelled=cancelled,
                               use_disk=use_disk, disk_done=disk_done, local_manifest=local_manifest,
-                              remote=remote, remote_done=remote_done)
+                              remote=remote, remote_done=remote_done, stills=stills)
     finally:
         if remote:
             await remote.aclose()
 
 
 async def _archive(job_id, url_for, *, parts, transport, r2, cancelled, use_disk, disk_done, local_manifest,
-                   remote, remote_done) -> dict | None:
+                   remote, remote_done, stills=0) -> dict | None:
     use_remote = remote is not None
     r2_done = None
     if r2:
@@ -474,6 +484,7 @@ async def _archive(job_id, url_for, *, parts, transport, r2, cancelled, use_disk
         folder = temp
     files: dict[str, int] = {}
     count = 0
+    still_count = 0
 
     def stopped() -> bool:
         return bool(cancelled and cancelled())
@@ -544,6 +555,10 @@ async def _archive(job_id, url_for, *, parts, transport, r2, cancelled, use_disk
                 if not await stage(f"part-{number}.mp4", f"part-{number}.mp4", required=False):
                     break
                 count = number
+            for number in range(1, min(int(stills or 0), MAX_STILLS) + 1):
+                if not await stage(f"still-{number}.jpg", f"still-{number}.jpg", required=False):
+                    break
+                still_count = number
     except (_PodUnavailable, _NotReady, _Dropped):
         return None
     except httpx.HTTPError as exc:
@@ -558,6 +573,7 @@ async def _archive(job_id, url_for, *, parts, transport, r2, cancelled, use_disk
         "id": job_id,
         "complete": True,
         "parts": count,
+        "stills": still_count,
         "files": files,
         "bytes": sum(files.values()),
         "savedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -602,14 +618,15 @@ class Archiver:
         self._dropped: set[str] = set()
 
     def schedule(self, job_id: str, url_for: UrlFor, *, parts: int | None = None,
-                 on_done: Callable[[str, dict], None] | None = None) -> None:
+                 on_done: Callable[[str, dict], None] | None = None, stills: int = 0) -> None:
         if not storage_enabled() or job_id in self._dropped or job_id in self._tasks or job_id in self._finished:
             return
 
         async def run() -> None:
             try:
+                extra = {"stills": stills} if stills else {}
                 result = await archive_job(
-                    job_id, url_for, parts=parts, cancelled=lambda: job_id in self._dropped,
+                    job_id, url_for, parts=parts, cancelled=lambda: job_id in self._dropped, **extra,
                 )
                 if result and job_id not in self._dropped:
                     self._finished.add(job_id)

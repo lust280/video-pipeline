@@ -13,6 +13,7 @@ like it talks to the pod. Studio job ids for fal jobs carry the "fal-" prefix.
   clips      fal-ai/wan/v2.2-a14b/image-to-video/turbo (start frame, plus end frame for FLF2V)
   32 fps     fal-ai/rife/video per finished part (optional, FAL_RIFE=0 turns it off)
   concat     ffmpeg on this machine (imageio-ffmpeg binary), stream copy
+  rebuild    «Разбор → Сборка» preset: Grok Imagine stills + first/last-frame clips, see rebuild.py
 
 Config (env):
   FAL_KEY                   required. Never logged; only its last 4 characters are ever shown.
@@ -718,6 +719,12 @@ def patch(t2v, root: Path, client: FalClient | None = None) -> None:
         payload["falCostUsd"] = job_cost(job_rec.get("id"))
         return payload
 
+    def run_rebuild(job_rec: dict) -> dict:
+        import rebuild  # studio-server/rebuild.py: «Разбор → Сборка»
+
+        return rebuild.run_job(t2v, fal, job_rec, ffmpeg=ffmpeg_exe())
+
+    t2v.REBUILD_RUNNER = run_rebuild
     t2v.generate_first_frame = generate_first_frame
     t2v.generate_flux_i2i = generate_flux_i2i
     t2v.wf_i2v = wf_i2v
