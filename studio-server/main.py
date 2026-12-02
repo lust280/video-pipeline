@@ -385,6 +385,11 @@ async def pod_base() -> str:
     return base
 
 
+def _pod_never_got_the_job(exc: BaseException) -> bool:
+    """The generate call never left this process, so another backend will not duplicate it."""
+    return isinstance(exc, httpx.ConnectError) or isinstance(exc, httpx.PoolTimeout)
+
+
 async def pod_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
     is_fal, local_path = fal_backend.route(path)
     base = fal_backend.local_base() if is_fal else await pod_base()
@@ -1509,10 +1514,13 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
         else:
             try:
                 res = await pod_request("POST", "/generate", json=payload)
-            except httpx.HTTPError:
-                if not fal_ready():
+            except httpx.HTTPError as exc:
+                # A timeout can mean the pod already accepted the job and the reply was lost.
+                # Starting fal then would render the same video twice. Fall over only when the
+                # request cannot have reached the GPU.
+                if not fal_ready() or not _pod_never_got_the_job(exc):
                     raise
-                backend = "fal"  # the pod did not answer: render on fal instead
+                backend = "fal"
                 res = await fal_request("POST", "/generate", json=payload)
     except httpx.HTTPError:
         if cost:

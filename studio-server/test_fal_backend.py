@@ -23,6 +23,40 @@ POD_DIR = Path(__file__).resolve().parent / "pod"
 
 # ---- routing / config --------------------------------------------------------
 
+def test_failed_fal_status_stops_without_waiting_out_the_timeout(monkeypatch):
+    monkeypatch.setenv("FAL_KEY", "test-key-abcd")
+    seen = {"status": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={
+                "request_id": "r1",
+                "status_url": "https://queue.fal.run/status",
+                "response_url": "https://queue.fal.run/response",
+                "cancel_url": "https://queue.fal.run/cancel",
+            })
+        seen["status"] += 1
+        return httpx.Response(200, json={"status": "FAILED", "error": "bad prompt"})
+
+    client = fal_backend.FalClient(transport=httpx.MockTransport(handler), sleep=lambda _s: None)
+    with pytest.raises(fal_backend.FalError, match="failed"):
+        client.run("fal-ai/demo", {"prompt": "x"}, timeout=900, poll=2)
+    assert seen["status"] == 1
+
+
+def test_unfinished_rife_is_not_ready_to_stitch():
+    from concurrent.futures import Future
+    failed = Future()
+    failed.set_result(False)
+    hanging = Future()
+    done = Future()
+    done.set_result(True)
+    assert fal_backend.rife_parts_ready([]) is True
+    assert fal_backend.rife_parts_ready([done]) is True
+    assert fal_backend.rife_parts_ready([done, failed]) is False
+    assert fal_backend.rife_parts_ready([hanging]) is False
+
+
 def test_disabled_without_key(monkeypatch):
     monkeypatch.delenv("FAL_KEY", raising=False)
     assert not fal_backend.enabled()
@@ -179,6 +213,41 @@ def test_busy_gpu_overflows_to_fal(monkeypatch):
     calls2 = _setup_generate(monkeypatch, wake=wake, busy=True)
     out2 = asyncio.run(main._generate_impl(1, {"prompt": "x", "seconds": 10}))
     assert out2["backend"] == "gpu" and calls2["fal"] == []
+
+
+def test_pod_timeout_does_not_start_a_second_job(monkeypatch):
+    async def wake():
+        return {"state": "ready"}
+
+    calls = _setup_generate(monkeypatch, wake=wake)
+
+    async def pod_times_out(method, path, **kw):
+        calls["pod"].append((method, path))
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(main, "pod_request", pod_times_out)
+    with pytest.raises(main.HTTPException) as exc:
+        asyncio.run(main._generate_impl(1, {"prompt": "x", "seconds": 10}))
+    assert exc.value.status_code == 502
+    assert calls["fal"] == []
+    refunds = [params for _sql, params in calls["sql"] if params and "generate_refund" in params]
+    assert refunds
+
+
+def test_pod_connect_failure_still_uses_fal(monkeypatch):
+    async def wake():
+        return {"state": "ready"}
+
+    calls = _setup_generate(monkeypatch, wake=wake)
+
+    async def pod_down(method, path, **kw):
+        calls["pod"].append((method, path))
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(main, "pod_request", pod_down)
+    out = asyncio.run(main._generate_impl(1, {"prompt": "x", "seconds": 10}))
+    assert out["backend"] == "fal"
+    assert calls["fal"]
 
 
 def test_waking_gpu_still_waits(monkeypatch):

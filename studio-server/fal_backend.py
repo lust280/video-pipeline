@@ -305,8 +305,14 @@ class FalClient:
                         raise FalError("lost contact with fal while waiting")
                     self._sleep(poll)
                     continue
-                if st.get("status") == "COMPLETED":
+                state = str(st.get("status") or "").upper()
+                if state == "COMPLETED":
                     return self.result(handle)
+                if state in {"FAILED", "CANCELLED", "CANCELED"}:
+                    detail = st.get("error") or st.get("detail") or ""
+                    if isinstance(detail, dict):
+                        detail = detail.get("message") or detail.get("error") or ""
+                    raise FalError(f"fal {state.lower()}: {detail}".strip().rstrip(":"))
                 if time.monotonic() - started > timeout:
                     self.cancel(handle)
                     raise FalError(f"fal request timed out after {int(timeout)}s")
@@ -376,6 +382,22 @@ def data_uri(path: Path) -> str:
     )
     src, mime = (jpg, "image/jpeg") if r.returncode == 0 and jpg.is_file() else (path, "image/png")
     return f"data:{mime};base64," + base64.b64encode(src.read_bytes()).decode("ascii")
+
+
+def rife_parts_ready(futures) -> bool:
+    """True when every background RIFE job finished and replaced its part.
+
+    A part that is still the raw 16 fps clip must not be stream-copied next to a 32 fps one.
+    """
+    for fut in futures:
+        if not fut.done():
+            return False
+        try:
+            if fut.result() is not True:
+                return False
+        except Exception:
+            return False
+    return True
 
 
 def concat_copy(parts: list[Path], dest: Path) -> Path:
@@ -655,7 +677,9 @@ def patch(t2v, root: Path, client: FalClient | None = None) -> None:
         work = dest.parent
         clips = sorted(work.glob("clip*_raw.mp4"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
         parts = [work / f"part-{i}.mp4" for i in range(1, len(clips) + 1)]
-        if clips and all(p.is_file() for p in parts):
+        # Only stitch the parts when every RIFE replacement finished. Otherwise keep the
+        # even-fps assembly already in src; mixed 16 fps and 32 fps parts do not stream-copy.
+        if rife_parts_ready(futures) and clips and all(p.is_file() for p in parts):
             concat_copy(parts, dest)
         else:
             shutil.copy2(src, dest)
