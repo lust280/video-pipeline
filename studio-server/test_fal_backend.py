@@ -234,6 +234,23 @@ def test_pod_timeout_does_not_start_a_second_job(monkeypatch):
     assert refunds
 
 
+def test_connect_timeout_and_asleep_pod_still_use_fal(monkeypatch):
+    async def wake():
+        return {"state": "ready"}
+
+    for exc in (httpx.ConnectTimeout("connect"), main.PodAsleep("asleep"), httpx.PoolTimeout("pool")):
+        calls = _setup_generate(monkeypatch, wake=wake)
+
+        async def pod_down(method, path, **kw):
+            calls["pod"].append((method, path))
+            raise exc
+
+        monkeypatch.setattr(main, "pod_request", pod_down)
+        out = asyncio.run(main._generate_impl(1, {"prompt": "x", "seconds": 10}))
+        assert out["backend"] == "fal", exc
+        assert calls["fal"]
+
+
 def test_pod_connect_failure_still_uses_fal(monkeypatch):
     async def wake():
         return {"state": "ready"}

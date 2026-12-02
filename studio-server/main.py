@@ -386,8 +386,14 @@ async def pod_base() -> str:
 
 
 def _pod_never_got_the_job(exc: BaseException) -> bool:
-    """The generate call never left this process, so another backend will not duplicate it."""
-    return isinstance(exc, httpx.ConnectError) or isinstance(exc, httpx.PoolTimeout)
+    """The generate call never left this process, so another backend will not duplicate it.
+
+    ConnectTimeout is not a ConnectError in this httpx. PodAsleep is raised before any request.
+    A read timeout is not included: the pod may already have accepted the job.
+    """
+    if isinstance(exc, PodAsleep):
+        return True
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 
 async def pod_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
