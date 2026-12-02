@@ -298,6 +298,13 @@ def test_video_backend_fal_skips_the_gpu(monkeypatch):
     with pytest.raises(main.HTTPException) as exc:
         asyncio.run(enhance())
     assert exc.value.status_code == 409
+
+    async def enhance_gpu():
+        return await main._enhance_impl(1, "pod-job", {"upscale": True, "interpolate": True})
+
+    with pytest.raises(main.HTTPException) as gpu_exc:
+        asyncio.run(enhance_gpu())
+    assert gpu_exc.value.status_code == 409
     assert woke["n"] == 0
 
 

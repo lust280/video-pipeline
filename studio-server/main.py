@@ -1732,6 +1732,9 @@ async def _enhance_impl(uid: int, source_id: str, body: dict[str, Any]) -> Any:
     if fal_backend.is_fal_job(source_id):
         # The pod cannot read files of a video rendered on fal (they are already 32 fps).
         raise HTTPException(status_code=409, detail="Этот ролик сделан на запасном сервере, улучшение для него пока недоступно.")
+    if fal_backend.forced():
+        # The GPU path is switched off, so improvement must not wake or call RunPod.
+        raise HTTPException(status_code=409, detail="Улучшение сейчас недоступно: видеокарта отключена.")
     seconds = max(5, int(source.get("seconds") or 5))
     cost = credit_cost(seconds)
     if gpu_autosleep_enabled():
