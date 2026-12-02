@@ -851,6 +851,8 @@ def transform_after_negative(style: str | None = None) -> str:
 
 def normalize_mode(mode: str | None) -> str:
     s = (mode or "video").strip().lower().replace("_", "-").replace(" ", "")
+    if s in {"rebuild", "teardown", "teardown-rebuild", "разбор-сборка", "разбор→сборка", "razbor-sborka", "razbor"}:
+        return "rebuild"
     if s in {
         "transform", "before-after", "beforeafter", "flf", "flf2v", "reno",
         "было-стало", "быловстало", "bylo-stalo", "bylostalo",
@@ -1468,8 +1470,11 @@ def status_payload(job: dict) -> dict:
     if job.get("client_request_id"):
         payload["client_request_id"] = job.get("client_request_id")
     mode = normalize_mode(job.get("mode"))
-    if mode == "transform":
-        payload["mode"] = "transform"
+    if mode in ("transform", "rebuild"):
+        payload["mode"] = mode
+    stills = job.get("stillUrls")
+    if isinstance(stills, list) and stills:
+        payload["stillUrls"] = [u for u in stills if isinstance(u, str) and u]
     return payload
 
 
@@ -2726,10 +2731,22 @@ def _parse_multipart(content_type: str, raw: bytes):
     return fields, files
 
 
+# «Разбор → Сборка» runner, set by the fal backend (studio-server/rebuild.py). The GPU pod has none.
+REBUILD_RUNNER = None
+
+
 def _run_job_bg(job: dict) -> None:
     try:
         if is_canceled(job["id"]):
             _finalize_canceled(job["id"], result=job)
+            return
+        if normalize_mode(job.get("mode")) == "rebuild":
+            if REBUILD_RUNNER is None:
+                raise RuntimeError("«Разбор → Сборка» работает только через fal")
+            res = REBUILD_RUNNER(job)
+            with _jobs_lock:
+                _jobs[job["id"]] = res
+            _save_job(res)
             return
         set_job_status(job["id"], "queued", 0, estimate_remaining("queued", clips_for_seconds(int(job.get("seconds") or 5)), seconds=int(job.get("seconds") or 5)), prompt=job.get("prompt"), seconds=job.get("seconds"), mode=job.get("mode"), request_fp=job.get("request_fp"), client_request_id=job.get("client_request_id"))
         res = run_pipeline(
@@ -3513,7 +3530,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         m = re.match(
-            r"^/media/([A-Za-z0-9._-]+)/(video\.mp4|download\.mp4|poster\.jpg|image\.png|part-[1-9][0-9]*\.mp4)$",
+            r"^/media/([A-Za-z0-9._-]+)/(video\.mp4|download\.mp4|poster\.jpg|image\.png|part-[1-9][0-9]*\.mp4|still-[1-9]\.jpg)$",
             path,
         )
         if m:
@@ -3526,6 +3543,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_media(self, jid: str, name: str):
         work = OUT_DIR / jid
+        if re.fullmatch(r"still-[1-9]\.jpg", name):
+            pth = work / name
+            if not pth.is_file():
+                return self._send(404, {"error": "still missing"})
+            data = pth.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self._cors()
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if name.startswith("part-") and name.endswith(".mp4"):
             pth = work / name
             if not pth.is_file():

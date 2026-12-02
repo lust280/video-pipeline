@@ -32,6 +32,7 @@ from costs import (
 from assets import parse_asset
 import fal_backend
 import media_store
+import rebuild
 from media_store import archiver
 from gpu_wake import GpuError, enabled as gpu_autosleep_enabled, gpu, media_key, presign_get, rebase_pod_url
 from planner import TEMPLATES, create_plan, generation_seconds
@@ -532,12 +533,15 @@ def _archive_url_for(job_id: str, media_id: str | None = None):
     return url_for
 
 
-def _schedule_archive(job_id: str, parts: Any = None, *, media_id: str | None = None) -> None:
+def _schedule_archive(job_id: str, parts: Any = None, *, media_id: str | None = None, stills: int = 0) -> None:
     try:
         count = int(parts) if parts else None
     except (TypeError, ValueError):
         count = None
-    archiver.schedule(job_id, _archive_url_for(job_id, media_id), parts=count, on_done=_record_archive)
+    if stills:
+        archiver.schedule(job_id, _archive_url_for(job_id, media_id), parts=count, on_done=_record_archive, stills=stills)
+    else:
+        archiver.schedule(job_id, _archive_url_for(job_id, media_id), parts=count, on_done=_record_archive)
 
 
 async def _backfill_archive() -> None:
@@ -565,7 +569,8 @@ async def _backfill_archive() -> None:
         for job_id, mode in ids:
             try:
                 media_id = f"pp-{job_id}" if mode == "enhance" else None
-                result = await media_store.archive_job(job_id, _archive_url_for(job_id, media_id))
+                extra = {"stills": rebuild.N_STILLS} if mode == REBUILD_MODE else {}
+                result = await media_store.archive_job(job_id, _archive_url_for(job_id, media_id), **extra)
             except Exception:
                 continue
             if result:
@@ -642,7 +647,11 @@ async def _store_ready_video(uid: int, job_id: str, status: dict[str, Any], *, m
         await asyncio.to_thread(_update_video_from_status, job_id, waiting)
         return False
     await asyncio.to_thread(_save_pod_video, uid, job_id, payload)
-    _schedule_archive(job_id, status.get("parts"), media_id=media_id)
+    stills = status.get("stillUrls") if isinstance(status.get("stillUrls"), list) else []
+    if stills:
+        _schedule_archive(job_id, status.get("parts"), media_id=media_id, stills=len(stills))
+    else:
+        _schedule_archive(job_id, status.get("parts"), media_id=media_id)
     return True
 
 
@@ -1006,7 +1015,7 @@ def _edit_workspace(uid: int, editor):
 
 def remember_workspace_job(uid: int, job_id: str, prompt: str, seconds: int, mode: str) -> None:
     """Show an assistant-started job in the same chat list as a video made in the studio."""
-    safe_mode = mode if mode in {"video", "transform", "enhance"} else "video"
+    safe_mode = mode if mode in {"video", "transform", "enhance", REBUILD_MODE} else "video"
 
     def editor(chats, drafts, _stamp):
         for chat in chats:
@@ -1447,14 +1456,24 @@ async def api_generate(request: Request) -> Any:
     return await _cached_job(_GENERATE_REQUESTS, uid, request_id, lambda: _generate_impl(uid, body))
 
 
+REBUILD_MODE = rebuild.MODE  # «Разбор → Сборка»
+GENERATE_MODES = {"video", "transform", REBUILD_MODE}
+
+
 async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
-    seconds = generation_seconds(body.get("seconds"), body.get("prompt"), locked=bool(body.get("secondsLocked")))
+    mode = body.get("mode") if body.get("mode") in GENERATE_MODES else "video"
+    if mode == REBUILD_MODE:
+        seconds = rebuild.CREDIT_SECONDS  # fixed format: 6 stills, 5 transitions, ~24 s
+    else:
+        seconds = generation_seconds(body.get("seconds"), body.get("prompt"), locked=bool(body.get("secondsLocked")))
     cost = credit_cost(seconds)
-    backend = "fal" if fal_backend.forced() else "gpu"
+    backend = "fal" if fal_backend.forced() or mode == REBUILD_MODE else "gpu"
     if backend == "fal":
-        # Owner switch: do not wake, poll, or call the RunPod GPU for a new video.
+        # Owner switch (or «Разбор → Сборка», which only runs on fal): never wake the RunPod GPU.
         if not fal_ready():
-            return JSONResponse(status_code=503, content={"state": "unavailable", "message": "Сейчас нет свободной видеокарты. Попробуй через пару минут."})
+            message = ("«Разбор → Сборка» сейчас недоступен. Попробуй через пару минут."
+                       if mode == REBUILD_MODE else "Сейчас нет свободной видеокарты. Попробуй через пару минут.")
+            return JSONResponse(status_code=503, content={"state": "unavailable", "message": message})
     elif gpu_autosleep_enabled():
         # Do not start a paid GPU for an account that cannot generate. Charge nothing
         # until the pod can take the job; the debit below still owns the row lock.
@@ -1521,7 +1540,6 @@ async def _generate_impl(uid: int, body: dict[str, Any]) -> Any:
     request_id = _client_request_id(body)
     if request_id:
         payload["client_request_id"] = request_id  # pods with idempotent /generate reuse the job
-    mode = body.get("mode") if body.get("mode") in {"video", "transform"} else "video"
     if mode != "video":
         payload["mode"] = mode
     if body.get("before"):
@@ -1876,6 +1894,9 @@ async def status_for(uid: int, job_id: str) -> Any:
     if isinstance(data, dict) and data.get("partUrls"):
         data = dict(data)
         data["partUrls"] = [f"/api/media/{job_id}/part/{index + 1}" for index, _ in enumerate(data["partUrls"])]
+    if isinstance(data, dict) and isinstance(data.get("stillUrls"), list):
+        data = dict(data)
+        data["stillUrls"] = [f"/api/media/{job_id}/still/{index + 1}" for index, _ in enumerate(data["stillUrls"][:9])]
     return data
 
 
@@ -1910,6 +1931,21 @@ async def api_cancel(request: Request, job_id: str) -> Any:
         raise HTTPException(status_code=res.status_code, detail="Не удалось остановить.")
     _update_video_from_status(job_id, {"state": "canceled", "message": "Остановлено"})
     return {"state": "canceled"}
+
+
+@app.get("/api/media/{job_id}/still/{number}")
+async def api_media_still(request: Request, job_id: str, number: int) -> Response:
+    """One of the six «Разбор → Сборка» stills, shown in the chat while the clips render."""
+    uid = require_user(request)
+    if number < 1 or number > 9 or not _owns(uid, job_id):
+        raise HTTPException(status_code=404, detail="Файл не найден.")
+    stored = await _stored_media(request, job_id, f"still-{number}", "inline", f"{job_id}-still-{number}.jpg")
+    if stored:
+        return stored
+    source = await _pod_media_url(f"/media/{job_id}/still-{number}.jpg")
+    if not source:
+        raise PodAsleep("GPU pod is asleep")
+    return await _proxy_stream(request, source, "image/jpeg", "inline", f"{job_id}-still-{number}.jpg")
 
 
 @app.get("/api/media/{job_id}/part/{number}")

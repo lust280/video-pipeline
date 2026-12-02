@@ -18,6 +18,10 @@ const MODE_KEY = 'video-studio-mode';
 const DURATIONS = [5, 10, 15, 30, 35, 60];
 const PLACEHOLDER_VIDEO = 'Опиши видео, которое хочешь…';
 const PLACEHOLDER_TRANSFORM = 'Например: пустая прихожая → новогодняя';
+const PLACEHOLDER_REBUILD = 'Например: маленькое кафе или крошечная ванная';
+const REBUILD_SECONDS = 25;
+const REBUILD_STAGES = ['Было', 'Снос', 'Голые стены', 'Отделка', 'Мебель', 'Финал'];
+const MODES = ['video', 'transform', 'rebuild'];
 const GEN_STEPS = [
   {states: ['queued', 'scene'], label: 'Придумываю сцену'},
   {states: ['image'], label: 'Рисую первый кадр'},
@@ -28,6 +32,12 @@ const GEN_STEPS_ENHANCE = [
   {states: ['queued'], label: 'Жду очередь'},
   {states: ['running'], label: 'Улучшаю качество'},
   {states: ['finishing'], label: 'Сохраняю ролик'},
+];
+const GEN_STEPS_REBUILD = [
+  {states: ['queued', 'scene'], label: 'Придумываю 6 этапов'},
+  {states: ['image'], label: 'Рисую 6 кадров одной комнаты'},
+  {states: ['video'], label: 'Оживляю 5 переходов'},
+  {states: ['finishing'], label: 'Собираю ролик'},
 ];
 const GEN_STEPS_TRANSFORM = [
   {states: ['queued', 'scene', 'image_before'], label: 'Рисую «было»'},
@@ -83,7 +93,7 @@ let selectedSeconds = Number(read(DURATION_KEY, 5));
 if (!DURATIONS.includes(selectedSeconds)) selectedSeconds = 5;
 let selectedMode = read(MODE_KEY, 'video');
 let session = {user: null, credits: 0, unlimited: false, packs: [], payments: []};
-if (selectedMode !== 'transform') selectedMode = 'video';
+if (!MODES.includes(selectedMode)) selectedMode = 'video';
 
 function read(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
@@ -776,6 +786,7 @@ $('confirm-delete').onclose = async () => {
 function stepsFor(status, fallbackMode) {
   const mode = (status && status.mode) || fallbackMode || selectedMode || 'video';
   if (mode === 'enhance') return GEN_STEPS_ENHANCE;
+  if (mode === 'rebuild') return GEN_STEPS_REBUILD;
   return mode === 'transform' ? GEN_STEPS_TRANSFORM : GEN_STEPS;
 }
 function stepIndex(state, steps) {
@@ -848,6 +859,7 @@ function fillGeneration(wrap, status) {
   } else if (partLine) {
     partLine.remove();
   }
+  renderStills(wrap, status);
   renderSceneTiles(wrap, status, urls);
   const stale = wrap.querySelector('.gen-stale') || wrap.appendChild(node('p', 'gen-stale'));
   stale.setAttribute('role', 'alert');
@@ -857,6 +869,41 @@ function fillGeneration(wrap, status) {
     : '';
   const stop = wrap.querySelector('.gen-stop');
   if (stop && !stop.dataset.busy) stop.hidden = state === 'done';
+}
+
+// «Разбор → Сборка»: the six stills of the same room, shown as soon as each one is drawn.
+function renderStills(wrap, status) {
+  const urls = Array.isArray(status?.stillUrls) ? status.stillUrls : [];
+  let strip = wrap.querySelector('.still-strip');
+  if ((status?.mode || wrap.dataset.mode) !== 'rebuild' || status?.state === 'done') { strip?.remove(); return; }
+  if (!strip) {
+    strip = node('div', 'still-strip');
+    strip.setAttribute('role', 'list');
+    strip.setAttribute('aria-label', 'Кадры по этапам');
+    (wrap.querySelector('.gen-eta') || wrap.lastElementChild).after(strip);
+    REBUILD_STAGES.forEach((label, index) => {
+      const cell = node('figure', 'still-cell');
+      cell.setAttribute('role', 'listitem');
+      cell.append(node('span', 'still-ph'), node('figcaption', '', (index + 1) + '. ' + label));
+      strip.append(cell);
+    });
+  }
+  [...strip.children].forEach((cell, index) => {
+    const url = urls[index];
+    const img = cell.querySelector('img');
+    if (url && (!img || img.dataset.src !== url)) {
+      const pic = node('img');
+      pic.alt = 'Этап ' + (index + 1) + ': ' + REBUILD_STAGES[index];
+      pic.loading = 'lazy';
+      pic.dataset.src = url;
+      pic.src = url;
+      pic.onclick = () => openMedia({imageUrl: url}, true, true);
+      cell.querySelector('.still-ph')?.remove();
+      img?.remove();
+      cell.prepend(pic);
+    }
+    cell.classList.toggle('is-ready', Boolean(url));
+  });
 }
 
 // Compact 9:16 tiles, one per scene, inside the chat message (never full screen).
@@ -1212,6 +1259,14 @@ function setAutonomy(next) {
 function updateTunePill() {
   const pill = $('tune-pill');
   if (!pill) return;
+  if (selectedMode === 'rebuild' && !sourceItem) {
+    pill.textContent = '~24 с';
+    $('send').textContent = 'Создать';
+    $('send').setAttribute('aria-label', 'Создать ролик «Разбор → Сборка»');
+    $('composer-price').textContent = session.unlimited ? 'Разбор → Сборка · без списания кредитов'
+      : 'Разбор → Сборка · ' + creditsLabel(creditsForSeconds(REBUILD_SECONDS));
+    return;
+  }
   const showPlan = !sourceItem && (autonomy === 'plan' || filmMode === 'director');
   pill.textContent = selectedSeconds + ' с';
   $('send').textContent = showPlan ? 'План' : 'Создать';
@@ -1305,7 +1360,7 @@ function renderThread() {
 function statusFingerprint(status) {
   return [
     status.state, status.message, status.progress, status.eta_s,
-    status.part, status.parts, (status.partUrls || []).join('|'), status.updated_at,
+    status.part, status.parts, (status.partUrls || []).join('|'), (status.stillUrls || []).join('|'), status.updated_at,
   ].join('\0');
 }
 // Only a heartbeat that has not moved for this long counts as a problem worth showing.
@@ -1551,8 +1606,11 @@ $('composer').onsubmit = async event => {
   $('send').disabled = true;
   announce();
   try {
-    if (sourceItem) {
-      await send(prompt, selectedSeconds, attachment?.url || sourceItem.image || null, chatId, selectedMode, sourceItem, {secondsLocked: true});
+    if (selectedMode === 'rebuild' && !sourceItem) {
+      // Fixed format: no plan step. One line in, six stills and five transitions out.
+      await send(prompt, REBUILD_SECONDS, attachment?.url || null, chatId, 'rebuild', null, {secondsLocked: true});
+    } else if (sourceItem) {
+      await send(prompt, selectedSeconds, attachment?.url || sourceItem.image || null, chatId, selectedMode === 'rebuild' ? 'video' : selectedMode, sourceItem, {secondsLocked: true});
       selectSource(null);
     } else {
       const item = await insertPlan(prompt);
@@ -1631,16 +1689,19 @@ function setDuration(seconds) {
   }
 }
 function setMode(mode) {
-  selectedMode = mode === 'transform' ? 'transform' : 'video';
+  selectedMode = MODES.includes(mode) ? mode : 'video';
   write(MODE_KEY, selectedMode);
   for (const option of document.querySelectorAll('.mode-options [data-mode]')) {
     option.setAttribute('aria-checked', String(option.dataset.mode === selectedMode));
   }
   const input = $('prompt');
   if (input) {
-    input.placeholder = selectedMode === 'transform' ? PLACEHOLDER_TRANSFORM : PLACEHOLDER_VIDEO;
-    input.setAttribute('aria-label', selectedMode === 'transform' ? 'Описание превращения: было → стало' : 'Описание видео');
+    input.placeholder = selectedMode === 'transform' ? PLACEHOLDER_TRANSFORM
+      : selectedMode === 'rebuild' ? PLACEHOLDER_REBUILD : PLACEHOLDER_VIDEO;
+    input.setAttribute('aria-label', selectedMode === 'transform' ? 'Описание превращения: было → стало'
+      : selectedMode === 'rebuild' ? 'Какую комнату разобрать и собрать' : 'Описание видео');
   }
+  updateTunePill();
 }
 $('attach').onclick = event => {
   event.stopPropagation();

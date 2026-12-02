@@ -398,6 +398,21 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .gen-status-text { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
 .gen-status .mascot { animation: bounce 1s ease-in-out infinite alternate; }
 
+/* ---- «Разбор → Сборка»: six stills of one room ---- */
+.still-strip {
+  display: grid; gap: 6px; width: 100%; max-width: 100%; min-width: 0; margin: 0 0 8px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.still-cell { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.still-cell img, .still-cell .still-ph {
+  display: block; width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--soft); cursor: zoom-in;
+}
+.still-cell .still-ph { cursor: default; animation: still-pulse 1.4s ease-in-out infinite; }
+.still-cell figcaption { font-size: .62rem; color: var(--quiet); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.still-cell.is-ready figcaption { color: inherit; }
+@keyframes still-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+
 /* ---- Scene tiles (inside the chat message; compact, never fullscreen) ---- */
 .scene-tiles {
   display: grid; gap: 8px; width: 100%; max-width: 100%; min-width: 0;

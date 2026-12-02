@@ -125,7 +125,8 @@ export async function getStatus(id, options = {}) {
     part: Number(status.part) || 0,
     parts: Number(status.parts) || 0,
     partUrls: urls,
-    mode: ['transform', 'video', 'enhance'].includes(status.mode) ? status.mode : undefined,
+    mode: ['transform', 'video', 'enhance', 'rebuild'].includes(status.mode) ? status.mode : undefined,
+    stillUrls: Array.isArray(status.stillUrls) ? status.stillUrls.filter(u => typeof u === 'string' && u) : [],
   };
 }
 
