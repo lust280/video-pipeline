@@ -185,8 +185,8 @@ export async function listAssistantTokens() {
   return {mcpUrl: data?.mcpUrl || '', tokens: Array.isArray(data?.tokens) ? data.tokens : []};
 }
 
-export async function createAssistantToken() {
-  return request('/tokens', {method: 'POST', body: JSON.stringify({name: 'Ассистент'}), retries: 0});
+export async function createAssistantToken(name) {
+  return request('/tokens', {method: 'POST', body: JSON.stringify({name: name || 'Ассистент'}), retries: 0});
 }
 
 export async function revokeAssistantToken(id) {

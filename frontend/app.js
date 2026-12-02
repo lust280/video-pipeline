@@ -2048,32 +2048,134 @@ function renderAccount() {
   renderPayments();
   renderAssistant();
 }
+let assistantUrl = '';
+let assistantToken = '';
+let assistantKind = '';
+function mcpUrl() {
+  return assistantUrl || (location.origin + '/mcp');
+}
+function bearerSnippet(url, token) {
+  return 'Add a remote MCP server named klarraum-video-studio with URL ' + url + ' and header Authorization: Bearer ' + token;
+}
+function jsonSnippet(url, token) {
+  return JSON.stringify({mcpServers: {'klarraum-video-studio': {url, headers: {Authorization: 'Bearer ' + token}}}}, null, 2);
+}
+function copyButton(label, text) {
+  const button = node('button', 'plain', label);
+  button.type = 'button';
+  button.onclick = async () => {
+    const value = typeof text === 'function' ? text() : text;
+    try {
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(value);
+      else throw new Error('clipboard');
+    } catch {
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.focus();
+      area.select();
+      try { document.execCommand('copy'); } catch { /* The snippet stays on screen so it can be selected. */ }
+      area.remove();
+    }
+    const previous = button.textContent;
+    button.textContent = 'Скопировано';
+    setTimeout(() => { button.textContent = previous; }, 1400);
+  };
+  return button;
+}
+function snippetBlock(text) {
+  const pre = node('pre', 'snippet');
+  pre.textContent = text;
+  return pre;
+}
+async function ensureAssistantToken(name) {
+  if (assistantToken) return assistantToken;
+  const created = await createAssistantToken(name);
+  assistantToken = created.token || '';
+  await loadAssistantTokens();
+  return assistantToken;
+}
+function oauthSteps(kind) {
+  const url = mcpUrl();
+  const note = node('p', '', 'Вставка в чат сама по себе ничего не подключит. Сервер добавляется в настройках. Токен не нужен: вход через Google.');
+  const steps = kind === 'claude' ? [
+    'Открой Customize → Connectors. На плане Team или Enterprise владелец добавляет коннектор в Organization settings → Connectors.',
+    'Нажми Add. Наведи на Custom и выбери Web.',
+    'Имя: Klarraum Video Studio. Вставь адрес сервера и нажми Continue.',
+    'Проверь определённую авторизацию и нажми Continue.',
+    'Authentication: Sign in now или Sign in when needed.',
+    'OAuth client: Register automatically или Use Claude’s published identity (Recommended).',
+    'Нажми Add. Войди через Google и нажми «Разрешить».',
+  ] : [
+    'Открой Plugins в ChatGPT на сайте.',
+    'Нажми плюс, затем Add custom MCP server.',
+    'Имя: Klarraum Video Studio. В Connection вставь адрес сервера.',
+    'Authentication: OAuth.',
+    'Подтверди предупреждение: I understand and want to continue.',
+    'Нажми Create as a plugin и установи плагин.',
+    'В чате набери @ и выбери плагин. Откроется Klarraum: войди через Google и нажми «Разрешить».',
+  ];
+  const list = document.createElement('ol');
+  for (const step of steps) list.append(node('li', '', step));
+  return [note, snippetBlock(url), copyButton('Копировать адрес', url), list];
+}
+function tokenPanels(url, token, lead) {
+  const chat = bearerSnippet(url, token);
+  const config = jsonSnippet(url, token);
+  return [
+    node('p', '', lead),
+    node('p', '', 'Токен показан один раз. Если закроешь окно, создай подключение заново.'),
+    snippetBlock(chat),
+    copyButton('Копировать текст', chat),
+    node('p', '', 'Или просто передай адрес и войди через Google:'),
+    snippetBlock(url),
+    copyButton('Копировать адрес', url),
+    node('p', '', 'JSON для Cursor и других клиентов:'),
+    snippetBlock(config),
+    copyButton('Копировать JSON', config),
+  ];
+}
+async function showAssistant(kind) {
+  assistantKind = kind;
+  const panel = $('assistant-panel');
+  for (const button of document.querySelectorAll('.assistant-picks button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.assistant === kind));
+  }
+  panel.hidden = false;
+  panel.replaceChildren(node('p', '', 'Готовлю…'));
+  try {
+    if (kind === 'chatgpt' || kind === 'claude') {
+      panel.replaceChildren(...oauthSteps(kind));
+      return;
+    }
+    const token = await ensureAssistantToken(kind === 'grok' ? 'Grok Bot' : 'Other');
+    const url = mcpUrl();
+    const lead = kind === 'grok'
+      ? 'Скопируй текст и вставь его в чат Grok Bot.'
+      : 'Скопируй текст в чат своего бота или вставь JSON в конфиг MCP.';
+    panel.replaceChildren(...tokenPanels(url, token, lead));
+  } catch (error) {
+    panel.replaceChildren(node('p', '', error.message || 'Не удалось создать токен.'));
+  }
+}
 function renderAssistant() {
   const box = $('assistant-connect');
   if (!box) return;
   if (!session.user) {
     box.hidden = true;
+    assistantToken = '';
+    assistantKind = '';
     return;
   }
   box.hidden = false;
-  const url = $('mcp-url');
-  if (url && !url.textContent) url.textContent = location.origin + '/mcp';
   if (!box.dataset.ready) {
     box.dataset.ready = '1';
-    $('mcp-token').onclick = async () => {
-      $('mcp-token').disabled = true;
-      try {
-        const created = await createAssistantToken();
-        const once = $('mcp-token-once');
-        once.hidden = false;
-        once.textContent = 'Токен показан один раз. Сохрани его: ' + (created.token || '');
-        await loadAssistantTokens();
-      } catch (error) {
-        announce(error.message);
-      } finally {
-        $('mcp-token').disabled = false;
-      }
-    };
+    for (const button of box.querySelectorAll('.assistant-picks button')) {
+      button.onclick = () => showAssistant(button.dataset.assistant);
+    }
   }
   loadAssistantTokens().catch(() => {});
 }
@@ -2081,12 +2183,17 @@ async function loadAssistantTokens() {
   const list = $('mcp-token-list');
   if (!list || !session.user) return;
   const data = await listAssistantTokens();
-  if (data.mcpUrl && $('mcp-url')) $('mcp-url').textContent = data.mcpUrl;
+  if (data.mcpUrl) assistantUrl = data.mcpUrl;
   list.replaceChildren();
+  if (!data.tokens.length) {
+    list.append(node('p', '', 'Активных токенов нет'));
+    return;
+  }
   for (const token of data.tokens) {
     const when = token.createdAt ? new Date(token.createdAt) : null;
     const stamp = when && !Number.isNaN(when.getTime()) ? when.toLocaleDateString('ru-RU') : '';
-    const row = node('p', '', (token.name || 'Токен') + (stamp ? ' · ' + stamp : ''));
+    const row = node('div', 'token-row');
+    row.append(node('span', '', (token.name || 'Токен') + (stamp ? ' · ' + stamp : '')));
     const button = node('button', 'plain', 'Отозвать');
     button.type = 'button';
     button.onclick = async () => {
@@ -2095,7 +2202,6 @@ async function loadAssistantTokens() {
         await loadAssistantTokens();
       } catch (error) { announce(error.message); }
     };
-    row.append(document.createTextNode(' '));
     row.append(button);
     list.append(row);
   }

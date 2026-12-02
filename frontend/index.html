@@ -147,10 +147,17 @@
         <p><a id="owner-costs-link" href="/owner" hidden>Себестоимость и маржа</a></p>
         <div id="assistant-connect" hidden>
           <p>Подключить к ассистенту</p>
-          <p id="mcp-url"></p>
-          <button class="plain" id="mcp-token" type="button">Создать токен</button>
-          <p id="mcp-token-once" hidden></p>
-          <div id="mcp-token-list"></div>
+          <div class="assistant-picks" role="group" aria-label="Какой ассистент">
+            <button type="button" data-assistant="chatgpt" aria-pressed="false">ChatGPT</button>
+            <button type="button" data-assistant="claude" aria-pressed="false">Claude</button>
+            <button type="button" data-assistant="grok" aria-pressed="false">Grok Bot</button>
+            <button type="button" data-assistant="other" aria-pressed="false">Other (any MCP client)</button>
+          </div>
+          <div id="assistant-panel" class="assistant-panel" hidden></div>
+          <div id="mcp-tokens">
+            <p>Активные токены</p>
+            <div id="mcp-token-list"></div>
+          </div>
         </div>
         <button class="plain" id="logout-button" type="button" hidden>Выйти</button>
       </div>

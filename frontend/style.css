@@ -342,7 +342,24 @@ dialog select { min-height: 44px; background: var(--soft); border: 0; border-rad
 .account-settings { display: grid; gap: 10px; margin-bottom: 16px; }
 .account-settings p { margin: 0; font-size: .9rem; }
 #assistant-connect { display: grid; gap: 8px; }
-#mcp-url, #mcp-token-once { overflow-wrap: anywhere; }
+#settings { max-height: min(92dvh, 760px); overflow: auto; }
+.assistant-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.assistant-picks button {
+  min-height: 44px; padding: 8px 12px; border-radius: 999px; background: var(--surface);
+  border: 1px solid var(--line); font-size: .86rem;
+}
+.assistant-picks button[aria-pressed="true"] { background: var(--active); border-color: transparent; }
+.assistant-panel { display: grid; gap: 8px; min-width: 0; }
+.assistant-panel ol { margin: 0; padding-left: 1.2rem; }
+.assistant-panel p, .assistant-panel li { font-size: .86rem; }
+.snippet {
+  margin: 0; padding: 8px; border-radius: 10px; background: var(--soft);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  font: .75rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.assistant-panel .plain, .token-row .plain { min-height: 44px; }
+.token-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.token-row span { min-width: 0; overflow-wrap: anywhere; }
 .credit-packs { display: grid; gap: 8px; }
 .credit-packs button { min-height: 44px; }
 .project-overview { min-width: 0; overflow-wrap: anywhere; }
