@@ -2050,7 +2050,10 @@ function renderAccount() {
 }
 let assistantUrl = '';
 let assistantToken = '';
+let assistantTokenId = '';
+let assistantTokenPromise = null;
 let assistantKind = '';
+let assistantShow = 0;
 function mcpUrl() {
   return assistantUrl || (location.origin + '/mcp');
 }
@@ -2092,11 +2095,17 @@ function snippetBlock(text) {
   return pre;
 }
 async function ensureAssistantToken(name) {
-  if (assistantToken) return assistantToken;
-  const created = await createAssistantToken(name);
-  assistantToken = created.token || '';
+  if (assistantToken) return {token: assistantToken, id: assistantTokenId};
+  if (!assistantTokenPromise) {
+    assistantTokenPromise = createAssistantToken(name).then(created => {
+      assistantToken = created.token || '';
+      assistantTokenId = created.id || '';
+      return {token: assistantToken, id: assistantTokenId};
+    }).finally(() => { assistantTokenPromise = null; });
+  }
+  const created = await assistantTokenPromise;
   await loadAssistantTokens();
-  return assistantToken;
+  return created;
 }
 function oauthSteps(kind) {
   const url = mcpUrl();
@@ -2138,26 +2147,34 @@ function tokenPanels(url, token, lead) {
     copyButton('Копировать JSON', config),
   ];
 }
+function forgetAssistantToken() {
+  assistantToken = '';
+  assistantTokenId = '';
+}
 async function showAssistant(kind) {
+  const ticket = ++assistantShow;
   assistantKind = kind;
   const panel = $('assistant-panel');
   for (const button of document.querySelectorAll('.assistant-picks button')) {
     button.setAttribute('aria-pressed', String(button.dataset.assistant === kind));
   }
   panel.hidden = false;
+  const still = () => ticket === assistantShow && assistantKind === kind;
+  if (kind === 'chatgpt' || kind === 'claude') {
+    panel.replaceChildren(...oauthSteps(kind));
+    return;
+  }
   panel.replaceChildren(node('p', '', 'Готовлю…'));
   try {
-    if (kind === 'chatgpt' || kind === 'claude') {
-      panel.replaceChildren(...oauthSteps(kind));
-      return;
-    }
-    const token = await ensureAssistantToken(kind === 'grok' ? 'Grok Bot' : 'Other');
+    const created = await ensureAssistantToken(kind === 'grok' ? 'Grok Bot' : 'Other');
+    if (!still()) return;
     const url = mcpUrl();
     const lead = kind === 'grok'
       ? 'Скопируй текст и вставь его в чат Grok Bot.'
       : 'Скопируй текст в чат своего бота или вставь JSON в конфиг MCP.';
-    panel.replaceChildren(...tokenPanels(url, token, lead));
+    panel.replaceChildren(...tokenPanels(url, created.token, lead));
   } catch (error) {
+    if (!still()) return;
     panel.replaceChildren(node('p', '', error.message || 'Не удалось создать токен.'));
   }
 }
@@ -2166,8 +2183,9 @@ function renderAssistant() {
   if (!box) return;
   if (!session.user) {
     box.hidden = true;
-    assistantToken = '';
+    forgetAssistantToken();
     assistantKind = '';
+    assistantShow += 1;
     return;
   }
   box.hidden = false;
@@ -2199,6 +2217,14 @@ async function loadAssistantTokens() {
     button.onclick = async () => {
       try {
         await revokeAssistantToken(token.id);
+        if (token.id && token.id === assistantTokenId) {
+          forgetAssistantToken();
+          assistantShow += 1;
+          if (assistantKind === 'grok' || assistantKind === 'other') {
+            const panel = $('assistant-panel');
+            if (panel) panel.replaceChildren(node('p', '', 'Токен отозван. Нажми кнопку ещё раз, чтобы создать новый.'));
+          }
+        }
         await loadAssistantTokens();
       } catch (error) { announce(error.message); }
     };
