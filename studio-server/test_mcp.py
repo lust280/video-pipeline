@@ -147,7 +147,10 @@ def test_plain_login_drops_a_leftover_assistant_redirect(monkeypatch):
     response = client.get("/auth/google", follow_redirects=False)
     assert response.status_code in {302, 307}
     cleared = response.headers.get_list("set-cookie")
-    assert any(item.startswith("vs_oauth_next=") and "Max-Age=0" in item for item in cleared)
+    assert any(
+        item.startswith("vs_oauth_next=") and "Max-Age=0" in item and "Secure" in item
+        for item in cleared
+    )
 
 
 def test_personal_token_is_not_stored_in_plaintext():

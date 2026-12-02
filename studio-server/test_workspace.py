@@ -4,6 +4,11 @@ import main
 from main import merge_workspaces
 
 
+def test_missing_workspace_has_no_stamp_so_the_first_save_can_land():
+    chats, drafts, stamp = main._opened_workspace(None)
+    assert chats == [] and drafts == {} and stamp is None
+
+
 def test_merge_keeps_both_devices_without_duplicates():
     base = [{"id": "c1", "title": "Кухня", "items": [{"id": "v1", "prompt": "было"}]}]
     extra = [{"id": "c1", "title": "", "items": [{"id": "v1", "prompt": "было"}, {"id": "v2", "prompt": "стало"}]}]

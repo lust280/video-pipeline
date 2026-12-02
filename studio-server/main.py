@@ -242,17 +242,23 @@ def ensure_schema() -> None:
             cur.execute(MCP_SCHEMA)
 
 
+def _cookie_flags() -> dict[str, Any]:
+    return {
+        "path": "/",
+        "httponly": True,
+        "secure": PUBLIC_BASE_URL.startswith("https://"),
+        "samesite": "lax",
+    }
+
+
+def _clear_cookie(response: Response, name: str) -> None:
+    # Secure, HttpOnly, and SameSite must match the cookie that was set, or the browser keeps it.
+    response.delete_cookie(name, **_cookie_flags())
+
+
 def set_session(response: Response, user_id: int) -> None:
     token = signer().dumps({"uid": user_id})
-    response.set_cookie(
-        COOKIE_NAME,
-        token,
-        max_age=COOKIE_MAX_AGE,
-        httponly=True,
-        secure=PUBLIC_BASE_URL.startswith("https://"),
-        samesite="lax",
-        path="/",
-    )
+    response.set_cookie(COOKIE_NAME, token, max_age=COOKIE_MAX_AGE, **_cookie_flags())
 
 
 def current_user_id(request: Request) -> int | None:
@@ -907,38 +913,42 @@ def _save_workspace(uid: int, chats: list, drafts: dict) -> str | None:
     return row[0].isoformat() if row and row[0] is not None else None
 
 
+def _opened_workspace(row) -> tuple[list, dict, str | None]:
+    """A missing row is a new account. Its stamp stays empty so the first save is not a conflict."""
+    if not row:
+        return [], {}, None
+    chats = row[0] if isinstance(row[0], list) else []
+    drafts = row[1] if isinstance(row[1], dict) else {}
+    stamp = row[2].isoformat() if row[2] is not None else None
+    return chats, drafts, stamp
+
+
 def _edit_workspace(uid: int, editor):
-    """Read and write one account's chats under a row lock.
+    """Read and write one account's chats under a lock.
 
     editor(chats, drafts, stamp) returns (chats, drafts) to save, or None to leave the row.
-    Two assistant jobs, or an assistant job and a phone save, cannot replace each other's copy.
+    No row is created until the editor actually saves, so a phone that just read updatedAt null
+    can write its first chats. The advisory lock keeps a second save from slipping in between.
     """
     with connect(transactional=True) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """INSERT INTO workspaces (user_id, chats, drafts)
-                   VALUES (%s, '[]'::jsonb, '{}'::jsonb)
-                   ON CONFLICT (user_id) DO NOTHING""",
-                (uid,),
-            )
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (int(uid),))
             cur.execute(
                 "SELECT chats, drafts, updated_at FROM workspaces WHERE user_id = %s FOR UPDATE",
                 (uid,),
             )
-            row = cur.fetchone()
-            chats = row[0] if row and isinstance(row[0], list) else []
-            drafts = row[1] if row and isinstance(row[1], dict) else {}
-            stamp = row[2].isoformat() if row and row[2] is not None else None
+            chats, drafts, stamp = _opened_workspace(cur.fetchone())
             replacement = editor(chats, drafts, stamp)
             if replacement is None:
                 return chats, drafts, stamp
             new_chats, new_drafts = replacement
             cur.execute(
-                """UPDATE workspaces
-                   SET chats = %s, drafts = %s, updated_at = NOW()
-                   WHERE user_id = %s
+                """INSERT INTO workspaces (user_id, chats, drafts)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (user_id) DO UPDATE
+                   SET chats = EXCLUDED.chats, drafts = EXCLUDED.drafts, updated_at = NOW()
                    RETURNING updated_at""",
-                (Json(new_chats), Json(new_drafts), uid),
+                (uid, Json(new_chats), Json(new_drafts)),
             )
             saved = cur.fetchone()
     new_stamp = saved[0].isoformat() if saved and saved[0] is not None else stamp
@@ -1223,7 +1233,7 @@ def auth_google(request: Request, next: str | None = None) -> RedirectResponse:
         )
     else:
         # A normal sign-in must not finish on an assistant consent link left by an earlier attempt.
-        response.delete_cookie("vs_oauth_next", path="/")
+        _clear_cookie(response, "vs_oauth_next")
     response.set_cookie(
         "vs_oauth_state",
         signer().dumps({"state": state}),
@@ -1306,15 +1316,15 @@ async def auth_google_callback(request: Request, code: str | None = None, state:
         target = PUBLIC_BASE_URL + nxt
     response = RedirectResponse(target, status_code=302)
     set_session(response, user_id)
-    response.delete_cookie("vs_oauth_state", path="/")
-    response.delete_cookie("vs_oauth_next", path="/")
+    _clear_cookie(response, "vs_oauth_state")
+    _clear_cookie(response, "vs_oauth_next")
     return response
 
 
 @app.post("/auth/logout")
 def auth_logout() -> Response:
     response = JSONResponse({"ok": True})
-    response.delete_cookie(COOKIE_NAME, path="/")
+    _clear_cookie(response, COOKIE_NAME)
     return response
 
 
