@@ -242,6 +242,8 @@ def ensure_schema() -> None:
             cur.execute(VIDEO_COST_MIGRATIONS)
             from mcp_auth import SCHEMA as MCP_SCHEMA
             cur.execute(MCP_SCHEMA)
+            from shop import SCHEMA as SHOP_SCHEMA
+            cur.execute(SHOP_SCHEMA)
 
 
 def _cookie_flags() -> dict[str, Any]:
@@ -1253,9 +1255,11 @@ async def api_director_still(request: Request) -> Any:
 
 
 def _safe_oauth_next(next_path: str | None) -> str | None:
-    """Only return to our own OAuth consent page after Google sign-in."""
+    """Only return to the storefront or our OAuth consent page after Google sign-in."""
     if not next_path or "\\" in next_path or next_path.startswith("//") or "://" in next_path:
         return None
+    if next_path == "/shop":
+        return next_path
     path, _, query = next_path.partition("?")
     if path != "/oauth/consent" or not query.startswith("ticket=") or "&" in query or len(next_path) > 200:
         return None
@@ -2024,6 +2028,8 @@ async def api_delete_video(request: Request, job_id: str) -> Response:
     uid = require_user(request)
     if not _owns(uid, job_id):
         raise HTTPException(status_code=404, detail="Видео не найдено.")
+    if await asyncio.to_thread(shop.has_delivery_commitment, uid, job_id):
+        raise HTTPException(status_code=409, detail="Это видео опубликовано или передано покупателю.")
     try:
         await pod_request("DELETE", "/videos/" + job_id)
     except httpx.HTTPError:
@@ -2101,6 +2107,10 @@ async def api_media(request: Request, job_id: str, kind: str) -> Response:
         video = _load_video(uid, job_id)
     if not video:
         raise HTTPException(status_code=404, detail="Видео не найдено.")
+    return await _serve_video_media(request, job_id, kind, video)
+
+
+async def _serve_video_media(request: Request, job_id: str, kind: str, video: dict) -> Response:
     media_id = f"pp-{job_id}" if video.get("mode") == "enhance" else job_id
     mapping = {
         "video": ("url", f"/media/{media_id}/video.mp4", "video/mp4", "inline"),
@@ -2286,6 +2296,11 @@ async def api_stripe_webhook(request: Request) -> dict[str, bool]:
     if session.get("mode") != "payment" or session.get("payment_status") != "paid":
         return {"ok": True}
     metadata = session.get("metadata") or {}
+    if metadata.get("shop_checkout"):
+        if (event.get("livemode") is True and session.get("currency") == "usd"
+                and session.get("id") and session.get("client_reference_id") and session.get("amount_total")):
+            shop.fulfill(session)
+        return {"ok": True}
     pack_id = metadata.get("pack")
     pack = CREDIT_PACKS.get(pack_id)
     session_id = session.get("id")
@@ -2541,6 +2556,15 @@ def _frontend_file(file: Path) -> Response:
 import mcp_http
 
 mcp_http.install(app)
+
+import shop
+
+app.include_router(shop.router)
+
+
+@app.get("/shop")
+def shop_page() -> Response:
+    return _frontend_file(FRONTEND_DIR / "shop.html")
 
 
 @app.get("/")

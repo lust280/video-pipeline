@@ -1,0 +1,29 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #141216; color: #faf6f0; --muted: #c0b9c3; --line: #39343e; --accent: #dcc8fa; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 14px max(16px, calc((100% - 1040px) / 2)); border-bottom: 1px solid var(--line); }
+nav, .actions, .brand { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.brand { font-weight: 750; text-decoration: none; white-space: nowrap; gap: 5px; }
+a { color: inherit; }
+main { width: min(100% - 32px, 1040px); margin: 0 auto; padding-bottom: 48px; }
+.intro { padding: clamp(32px, 9vw, 100px) 0 32px; }
+h1 { font-size: clamp(2.4rem, 8vw, 5.2rem); line-height: 1.02; letter-spacing: -.06em; margin: 0; }
+h2 { font-size: 1.7rem; margin: 0 0 12px; }
+h3 { margin: 12px 0; }
+p { line-height: 1.55; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+section + section, #status + section { border-top: 1px solid var(--line); padding-top: 26px; }
+section { margin-bottom: 28px; scroll-margin-top: 12px; }
+.primary, .secondary, button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border-radius: 10px; text-decoration: none; font: inherit; font-weight: 650; cursor: pointer; border: 1px solid var(--line); }
+.primary { background: var(--accent); color: #251731; border-color: transparent; }
+button:disabled { opacity: .6; cursor: wait; }
+.catalog { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 14px; }
+article { background: #211e25; padding: 14px; border-radius: 14px; margin-bottom: 10px; }
+video { display: block; width: 100%; max-height: 320px; background: #141216; border-radius: 9px; }
+form { display: grid; gap: 12px; width: min(100%, 630px); margin: 12px 0; }
+label { display: grid; gap: 5px; }
+input, textarea, select { font: inherit; background: #211e25; color: inherit; border: 1px solid var(--line); padding: 10px; border-radius: 8px; width: 100%; }
+textarea { min-height: 85px; resize: vertical; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+[hidden] { display: none !important; }
+#status:empty { display: none; }
+@media (max-width: 430px) { header { font-size: .85rem; } nav { gap: 8px; } .brand img { width: 28px; height: 28px; } }

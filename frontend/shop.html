@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Магазин видео · Klarraum</title>
+  <link rel="stylesheet" href="/shop.css">
+  <script type="module" src="/shop.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/shop"><img src="/assets/mascot.svg" width="36" height="36" alt="">Klarraum Video</a><nav aria-label="Навигация"><a href="/">Генератор</a><a href="/auth/google?next=%2Fshop" id="login">Войти</a><a href="#account" id="account-link" hidden>Мой кабинет</a></nav></header>
+  <main>
+    <section class="intro">
+      <h1>Готовые видео.<br>И видео на заказ.</h1>
+      <p>Выбери ролик для своего проекта или расскажи, что нужно снять.</p>
+      <div class="actions"><a class="primary" href="#catalog">Смотреть ролики</a><a class="secondary" href="#order">Заказать видео</a></div>
+    </section>
+    <p id="status" role="status"></p>
+    <section id="catalog">
+      <h2>Готовые ролики</h2>
+      <div class="catalog" id="products"></div>
+    </section>
+    <section id="order">
+      <h2>Видео на заказ</h2>
+      <p>Опиши идею, площадку и желаемую длительность. Предложение с ценой и сроком появится в твоих заказах.</p>
+      <a href="/auth/google?next=%2Fshop" id="order-login">Войти, чтобы оставить заявку</a>
+      <form id="order-form" hidden>
+        <label>Описание <textarea name="brief" minlength="15" maxlength="4000" required placeholder="Например, вертикальный ролик на 30 секунд про ремонт кухни"></textarea></label>
+        <label>Ссылка на пример или фото <input type="url" name="reference" placeholder="https://"></label>
+        <button class="primary" type="submit">Оставить заявку</button>
+      </form>
+    </section>
+    <section id="account" hidden>
+      <h2>Мой кабинет</h2>
+      <h3>Мои покупки</h3><div id="purchases"></div>
+      <h3>Мои заказы</h3><div id="orders"></div>
+    </section>
+    <section id="owner" hidden>
+      <h2>Управление магазином</h2>
+      <details>
+        <summary>Добавить готовый ролик</summary>
+        <form id="product-form">
+          <label>Название <input name="title" minlength="2" maxlength="100" required></label>
+          <label>Описание, длительность и разрешение <textarea name="description" minlength="2" maxlength="1500" required></textarea></label>
+          <label>Публичная ссылка на превью с водяным знаком <input name="preview" type="url" required></label>
+          <label>Условия лицензии <textarea name="license" minlength="10" maxlength="1500" required></textarea></label>
+          <label>Цена, USD <input name="price" type="number" min="1" max="10000" step=".01" required></label>
+          <label>Исходный ролик <select name="video_id" id="video-choices" required></select></label>
+          <button type="submit" class="primary">Опубликовать</button>
+        </form>
+      </details>
+      <h3>Заявки клиентов</h3><div id="owner-orders"></div>
+    </section>
+  </main>
+</body>
+</html>
