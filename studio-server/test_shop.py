@@ -77,6 +77,33 @@ def test_checkout_uses_server_price_and_reuses_stripe_key(monkeypatch):
     assert all(item["line_items"][0]["price_data"]["unit_amount"] == 1800 for item in requests)
 
 
+def test_stripe_error_retries_the_same_checkout_session(monkeypatch):
+    client = TestClient(main.app)
+    monkeypatch.setattr(main, "require_user", lambda request: 17)
+    monkeypatch.setattr(main, "STRIPE_SECRET_KEY", "sk_live_example")
+    monkeypatch.setattr(main, "STRIPE_WEBHOOK_SECRET", "configured")
+    monkeypatch.setattr(shop, "one", lambda statement, params: (
+        {"title": "Дом", "cents": 1800} if statement.startswith("SELECT title")
+        else None if statement.startswith("SELECT id")
+        else {"id": "same-checkout", "cents": 1800, "paid": False, "attempt": 0}
+    ))
+    updates = []
+    monkeypatch.setattr(shop, "rows", lambda statement, params=(): updates.append(statement) or [])
+    keys = []
+
+    def create(**kwargs):
+        keys.append(kwargs["idempotency_key"])
+        if len(keys) == 1:
+            raise stripe.StripeError("timeout")
+        return SimpleNamespace(url="https://checkout.stripe.com/example", expires_at=1_900_000_000)
+
+    monkeypatch.setattr(stripe.checkout.Session, "create", create)
+    assert client.post("/api/shop/checkout/product/demo").status_code == 502
+    assert client.post("/api/shop/checkout/product/demo").status_code == 200
+    assert keys == ["shop-same-checkout-0", "shop-same-checkout-0"]
+    assert not any("expires_at=NOW()" in item for item in updates)
+
+
 def test_unpaid_checkout_without_expiry_does_not_hold_the_video(monkeypatch):
     seen = {}
 

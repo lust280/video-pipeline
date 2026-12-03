@@ -217,13 +217,11 @@ async def checkout(request: Request, kind: str, item_id: str):
                                        "product_data": {"name": item["title"]}}, "quantity": 1}],
         )
     except stripe.StripeError as exc:
+        # A timeout can mean Stripe already opened the session. Leave the attempt number
+        # alone so the next click repeats the same idempotency key instead of a second charge.
         log.warning("Shop Stripe checkout failed: %s", type(exc).__name__)
-        rows("""UPDATE shop_checkouts SET expires_at=NOW()
-                WHERE id=%s AND NOT paid AND stripe_session_id IS NULL RETURNING id""", (ref,))
         raise HTTPException(502, "Stripe не смог открыть оплату.") from exc
     if not session.url:
-        rows("""UPDATE shop_checkouts SET expires_at=NOW()
-                WHERE id=%s AND NOT paid AND stripe_session_id IS NULL RETURNING id""", (ref,))
         raise HTTPException(502, "Stripe не вернул ссылку на оплату.")
     rows("UPDATE shop_checkouts SET expires_at=to_timestamp(%s) WHERE id=%s RETURNING id", (session.expires_at, ref))
     return {"url": session.url}
