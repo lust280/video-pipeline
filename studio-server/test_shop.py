@@ -58,7 +58,8 @@ def test_checkout_uses_server_price_and_reuses_stripe_key(monkeypatch):
         if statement.startswith("SELECT id"):
             return None
         assert params[1:] == (17, "demo", 1800)
-        return {"id": "same-checkout", "cents": 1800, "paid": False}
+        assert "EXCLUDED.id" not in statement
+        return {"id": "same-checkout", "cents": 1800, "paid": False, "attempt": 0}
 
     requests = []
 
@@ -71,5 +72,49 @@ def test_checkout_uses_server_price_and_reuses_stripe_key(monkeypatch):
     monkeypatch.setattr(stripe.checkout.Session, "create", create)
     for _ in range(2):
         assert client.post("/api/shop/checkout/product/demo", json={"cents": 1}).status_code == 200
-    assert {item["idempotency_key"] for item in requests} == {"shop-same-checkout"}
+    assert {item["idempotency_key"] for item in requests} == {"shop-same-checkout-0"}
+    assert all(item["metadata"]["shop_checkout"] == "same-checkout" for item in requests)
     assert all(item["line_items"][0]["price_data"]["unit_amount"] == 1800 for item in requests)
+
+
+def test_unpaid_checkout_without_expiry_does_not_hold_the_video(monkeypatch):
+    seen = {}
+
+    def query(statement, params):
+        seen["sql"] = statement
+        return None
+
+    monkeypatch.setattr(shop, "one", query)
+    assert shop.has_delivery_commitment(1, "vid") is False
+    assert "c.expires_at IS NOT NULL AND c.expires_at > NOW()" in seen["sql"]
+
+
+def test_fulfill_reports_a_missing_checkout(monkeypatch):
+    class Cur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, *args):
+            self.args = args
+
+        def fetchone(self):
+            return None
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return Cur()
+
+    monkeypatch.setattr(main, "connect", lambda **kw: Conn())
+    assert shop.fulfill({
+        "id": "cs_late", "client_reference_id": "17", "amount_total": 1800,
+        "metadata": {"shop_checkout": "gone"},
+    }) is False

@@ -2299,7 +2299,8 @@ async def api_stripe_webhook(request: Request) -> dict[str, bool]:
     if metadata.get("shop_checkout"):
         if (event.get("livemode") is True and session.get("currency") == "usd"
                 and session.get("id") and session.get("client_reference_id") and session.get("amount_total")):
-            shop.fulfill(session)
+            if not shop.fulfill(session):
+                raise HTTPException(status_code=500, detail="Покупка не записана.")
         return {"ok": True}
     pack_id = metadata.get("pack")
     pack = CREDIT_PACKS.get(pack_id)

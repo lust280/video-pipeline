@@ -29,8 +29,10 @@ CREATE TABLE IF NOT EXISTS shop_checkouts (
     product_id TEXT REFERENCES shop_products(id), order_id TEXT REFERENCES shop_orders(id),
     cents INTEGER NOT NULL, paid BOOLEAN NOT NULL DEFAULT FALSE,
     stripe_session_id TEXT UNIQUE, expires_at TIMESTAMPTZ,
+    attempt INTEGER NOT NULL DEFAULT 0,
     CHECK ((product_id IS NULL) <> (order_id IS NULL))
 );
+ALTER TABLE shop_checkouts ADD COLUMN IF NOT EXISTS attempt INTEGER NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS shop_checkout_product ON shop_checkouts (buyer_id, product_id);
 CREATE UNIQUE INDEX IF NOT EXISTS shop_checkout_order ON shop_checkouts (buyer_id, order_id);
 """
@@ -80,7 +82,7 @@ def ready_video(uid, video_id):
 def has_delivery_commitment(uid, job_id):
     return one("""SELECT 1 FROM shop_products p WHERE p.seller_id=%s AND p.video_id=%s
                    AND (p.active OR EXISTS (SELECT 1 FROM shop_checkouts c WHERE c.product_id=p.id
-                     AND (c.paid OR c.expires_at IS NULL OR c.expires_at > NOW())))
+                     AND (c.paid OR (c.expires_at IS NOT NULL AND c.expires_at > NOW()))))
                   UNION ALL SELECT 1 FROM shop_orders WHERE seller_id=%s AND video_id=%s AND paid LIMIT 1""",
                (uid, job_id, uid, job_id)) is not None
 
@@ -187,13 +189,19 @@ async def checkout(request: Request, kind: str, item_id: str):
     # Reuse an open Checkout session if the buyer double-clicks or returns to the shop.
     ref = uuid4().hex
     target_column = "product_id" if kind == "product" else "order_id"
+    # The checkout id stays put. Stripe stores it, so a later payment still finds this row.
+    # A new attempt number is used only after a session has expired, which changes the idempotency key.
     pending = one(f"""INSERT INTO shop_checkouts (id,buyer_id,{target_column},cents)
         VALUES (%s,%s,%s,%s) ON CONFLICT (buyer_id,{target_column}) DO UPDATE SET
-          id=CASE WHEN NOT shop_checkouts.paid AND shop_checkouts.expires_at <= NOW()
-                  THEN EXCLUDED.id ELSE shop_checkouts.id END,
-          expires_at=CASE WHEN NOT shop_checkouts.paid AND shop_checkouts.expires_at <= NOW()
+          attempt=CASE WHEN NOT shop_checkouts.paid
+                        AND shop_checkouts.expires_at IS NOT NULL
+                        AND shop_checkouts.expires_at <= NOW()
+                       THEN shop_checkouts.attempt + 1 ELSE shop_checkouts.attempt END,
+          expires_at=CASE WHEN NOT shop_checkouts.paid
+                           AND shop_checkouts.expires_at IS NOT NULL
+                           AND shop_checkouts.expires_at <= NOW()
                           THEN NULL ELSE shop_checkouts.expires_at END
-        RETURNING id,cents,paid""", (ref, uid, item_id, item["cents"]))
+        RETURNING id,cents,paid,attempt""", (ref, uid, item_id, item["cents"]))
     if pending["paid"]:
         raise HTTPException(409, "Эта позиция уже оплачена.")
     ref = pending["id"]
@@ -201,7 +209,7 @@ async def checkout(request: Request, kind: str, item_id: str):
     try:
         session = await asyncio.to_thread(
             stripe.checkout.Session.create, api_key=studio.STRIPE_SECRET_KEY, mode="payment",
-            idempotency_key="shop-" + ref, payment_method_types=["card"],
+            idempotency_key=f"shop-{ref}-{int(pending.get('attempt') or 0)}", payment_method_types=["card"],
             success_url=studio.PUBLIC_BASE_URL + "/shop?payment=returned",
             cancel_url=studio.PUBLIC_BASE_URL + "/shop",
             client_reference_id=str(uid), metadata={"shop_checkout": ref},
@@ -210,24 +218,41 @@ async def checkout(request: Request, kind: str, item_id: str):
         )
     except stripe.StripeError as exc:
         log.warning("Shop Stripe checkout failed: %s", type(exc).__name__)
+        rows("""UPDATE shop_checkouts SET expires_at=NOW()
+                WHERE id=%s AND NOT paid AND stripe_session_id IS NULL RETURNING id""", (ref,))
         raise HTTPException(502, "Stripe не смог открыть оплату.") from exc
     if not session.url:
+        rows("""UPDATE shop_checkouts SET expires_at=NOW()
+                WHERE id=%s AND NOT paid AND stripe_session_id IS NULL RETURNING id""", (ref,))
         raise HTTPException(502, "Stripe не вернул ссылку на оплату.")
     rows("UPDATE shop_checkouts SET expires_at=to_timestamp(%s) WHERE id=%s RETURNING id", (session.expires_at, ref))
     return {"url": session.url}
 
 
-def fulfill(session):
+def fulfill(session) -> bool:
+    """Mark the checkout paid. False when this payment matches no row, so Stripe will retry."""
     metadata = session.get("metadata") or {}
+    checkout_id = metadata.get("shop_checkout")
+    if not checkout_id:
+        return False
     with studio.connect(transactional=True) as conn, conn.cursor() as cur:
         cur.execute(
             """UPDATE shop_checkouts SET paid=TRUE,stripe_session_id=%s
                WHERE id=%s AND buyer_id::text=%s AND cents=%s AND NOT paid RETURNING order_id""",
-            (session["id"], metadata["shop_checkout"], session["client_reference_id"], session["amount_total"]),
+            (session["id"], checkout_id, str(session.get("client_reference_id")), session.get("amount_total")),
         )
         result = cur.fetchone()
-        if result and result[0]:
-            cur.execute("UPDATE shop_orders SET paid=TRUE WHERE id=%s", (result[0],))
+        if result:
+            if result[0]:
+                cur.execute("UPDATE shop_orders SET paid=TRUE WHERE id=%s", (result[0],))
+            return True
+        cur.execute(
+            """SELECT paid FROM shop_checkouts
+               WHERE id=%s AND buyer_id::text=%s AND cents=%s""",
+            (checkout_id, str(session.get("client_reference_id")), session.get("amount_total")),
+        )
+        row = cur.fetchone()
+        return bool(row and row[0])
 
 
 @router.get("/api/shop/download/{kind}/{item_id}")
